@@ -10,6 +10,8 @@ breaking entries are marked **BREAKING**.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
 ### Added
 
 - **`CommandDispatcher` gains defaulted `snapshot_user_tools` and `restore_user_tools` methods.** Custom dispatchers stay source-compatible while `Kernel` uses them so function definitions in the last stage of a pipeline write back to the caller.
@@ -3220,7 +3222,8 @@ Initial public release of **kaish** (会sh) — a predictable Bourne-like shell 
 - **REPL** (`kaish-repl`) with multi-line input, completion, and history; **MCP server** (`kaish-mcp`) exposing `kaish_execute` with help resources and structured + plain-text content blocks.
 - **`KernelClient` trait** + `EmbeddedClient` for in-process embedding; topic-based help system; `kaish-wasi` `wasm32-wasip1` target.
 
-[Unreleased]: https://github.com/tobert/kaish/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/tobert/kaish/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/tobert/kaish/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/tobert/kaish/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/tobert/kaish/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/tobert/kaish/compare/v0.17.2...v0.18.0
