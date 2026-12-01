@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::backend::{BackendError, KernelBackend, WriteMode};
 use crate::interpreter::ExecResult;
 use crate::operation::KernelOperation;
-use crate::tools::{exec_context, schema_from_clap, ToolCtx, GlobalFlags, RefusedFlag, Tool, ToolArgs, ToolSchema};
+use crate::tools::{exec_context, verify_unchanged, GateExpectations, schema_from_clap, ToolCtx, GlobalFlags, RefusedFlag, Tool, ToolArgs, ToolSchema};
 
 /// Mv tool: move/rename files and directories.
 pub struct Mv;
@@ -116,6 +116,7 @@ impl Tool for Mv {
         // will be overwritten — direct clobbers (`mv SRC EXISTING_FILE`),
         // into-directory clobbers (`mv SRC DIR/`), and recursive directory
         // merges (`mv SRC_DIR DST/`).
+        let mut expectations = GateExpectations::new();
         if !no_clobber && ctx.scope.trash_enabled() {
             let mut targets: Vec<(String, bool)> = Vec::new();
             let dst_is_dir = ctx
@@ -135,17 +136,18 @@ impl Tool for Mv {
                 )
                 .await;
             }
-            if !targets.is_empty()
-                && let Err(blocked) = ctx.snapshot_overwrites("mv", &targets).await
-            {
-                return blocked;
+            if !targets.is_empty() {
+                match ctx.snapshot_overwrites("mv", &targets).await {
+                    Ok(snapshotted) => expectations = snapshotted,
+                    Err(blocked) => return blocked,
+                }
             }
         }
 
         let mut last_err: Option<String> = None;
         for source in &sources {
             let src_path = ctx.resolve_path(source);
-            if let Err(e) = move_path(&*ctx.backend, &src_path, &dst_path, no_clobber).await {
+            if let Err(e) = move_path(&*ctx.backend, &src_path, &dst_path, no_clobber, &mut expectations).await {
                 last_err = Some(format!("mv: {}: {}", source, e));
             }
         }
@@ -206,6 +208,7 @@ async fn move_path(
     src: &Path,
     dst: &Path,
     no_clobber: bool,
+    expectations: &mut GateExpectations,
 ) -> Result<(), BackendError> {
     // lstat, not stat: classify the link itself so a symlink source (incl. a
     // dangling one, which stat would fail to find) is moved as a link, never
@@ -229,6 +232,13 @@ async fn move_path(
         return Ok(()); // Silently skip if destination exists
     }
 
+    // A snapshotted destination must still hold the snapshotted bytes, so a
+    // concurrent change fails loud instead of being replaced unrecorded.
+    verify_unchanged(backend, &final_dst, expectations.get(&final_dst)).await?;
+    // The snapshot covered the version this move replaces. A later source in
+    // the same `mv` (`mv d1/a d2/a dst/`) replaces this command's own result.
+    expectations.remove(&final_dst);
+
     // Try VFS rename first (works for same-mount operations)
     match backend.rename(src, &final_dst).await {
         Ok(()) => return Ok(()),
@@ -249,7 +259,7 @@ async fn move_path(
         // Recreate the link at the destination — never copy *through* it to the
         // target (that would duplicate the target's data and drop the link).
         let target = backend.read_link(src).await?;
-        let _ = backend.remove(&final_dst, false).await;
+        remove_existing(backend, &final_dst).await?;
         backend.symlink(&target, &final_dst).await?;
         backend.remove(src, false).await?;
     } else if info.is_dir() {
@@ -262,12 +272,21 @@ async fn move_path(
         let data = backend
             .read_with_purpose(src, None, crate::backend::ReadPurpose::Edit)
             .await?;
-        let _ = backend.remove(&final_dst, false).await;
+        remove_existing(backend, &final_dst).await?;
         backend.write(&final_dst, &data, WriteMode::Overwrite).await?;
         backend.remove(src, false).await?;
     }
 
     Ok(())
+}
+
+/// Unlink `path` if it exists. A missing path is fine; any other failure
+/// propagates, because writing next would follow a surviving symlink.
+async fn remove_existing(backend: &dyn KernelBackend, path: &Path) -> Result<(), BackendError> {
+    match backend.remove(path, false).await {
+        Ok(()) | Err(BackendError::NotFound(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Recursively copy a directory for move operation.
@@ -289,10 +308,7 @@ fn move_dir_recursive<'a>(
             // through; a link to a directory is not descended into.
             if entry.is_symlink() {
                 let target = backend.read_link(&src_child).await?;
-                match backend.remove(&dst_child, false).await {
-                    Ok(()) | Err(BackendError::NotFound(_)) => {}
-                    Err(e) => return Err(e),
-                }
+                remove_existing(backend, &dst_child).await?;
                 backend.symlink(&target, &dst_child).await?;
             } else if entry.is_dir() {
                 move_dir_recursive(backend, &src_child, &dst_child).await?;
@@ -300,10 +316,7 @@ fn move_dir_recursive<'a>(
                 let data = backend
                     .read_with_purpose(&src_child, None, crate::backend::ReadPurpose::Edit)
                     .await?;
-                match backend.remove(&dst_child, false).await {
-                    Ok(()) | Err(BackendError::NotFound(_)) => {}
-                    Err(e) => return Err(e),
-                }
+                remove_existing(backend, &dst_child).await?;
                 backend.write(&dst_child, &data, WriteMode::Overwrite).await?;
             }
         }

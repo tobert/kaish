@@ -526,7 +526,7 @@ fn run_validate(args: &[&str]) -> ExitCode {
         Err(errors) => {
             if !quiet {
                 for error in &errors {
-                    eprintln!("{label}: parse error: {error}");
+                    eprintln!("{label}: {}", error.format(&source));
                 }
             }
             return ExitCode::from(REJECTED);

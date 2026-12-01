@@ -204,7 +204,7 @@ pub async fn spill_if_needed(
                         path.display(),
                         path.display()
                     ));
-                    result.did_spill = true;
+                    mark_spilled(result);
                     Some(SpillResult { path, total_bytes: written })
                 }
                 Err(e) => {
@@ -228,7 +228,7 @@ pub async fn spill_if_needed(
         let mut truncated = bytes[..head_n].to_vec();
         truncated.extend_from_slice(&bytes[bytes.len() - tail_n..]);
         result.set_out_bytes(truncated);
-        result.did_spill = true;
+        mark_spilled(result);
         return None;
     }
 
@@ -273,6 +273,15 @@ pub async fn spill_if_needed(
 
     // In-memory head+tail truncation (Memory mode or no `localfs`): no disk I/O.
     truncate_in_memory(result, config, max)
+}
+
+/// Record a spill and drop the typed `.data` payload. `.out` now holds only
+/// the truncation summary, so a kept `.data` would hand `$(…)` and `--json`
+/// the full value the spill exists to cap.
+fn mark_spilled(result: &mut ExecResult) {
+    result.did_spill = true;
+    result.data = None;
+    result.data_is_value = false;
 }
 
 /// Apply the kernel's spill/exit-3 contract to a raw `ExecResult`: run the
@@ -346,7 +355,7 @@ fn truncate_in_memory(
                     head, estimate, max
                 );
                 result.set_out(truncated);
-                result.did_spill = true;
+                mark_spilled(result);
                 return None;
             }
         }
@@ -370,7 +379,7 @@ fn truncate_in_memory(
     result.set_out(truncated);
     // Same reason as above: the text is a summary now, not the tree.
     result.set_output(None);
-    result.did_spill = true;
+    mark_spilled(result);
     None
 }
 
@@ -393,7 +402,7 @@ async fn spill_string(
             let truncated =
                 build_truncated_output(&result.text_out(), config, &path, total, ring_already_overflowed);
             result.set_out(truncated);
-            result.did_spill = true;
+            mark_spilled(result);
             Some(SpillResult {
                 path,
                 total_bytes: written,
@@ -477,7 +486,7 @@ async fn spill_output_data(
     // Every renderer prefers `.output`, so leaving it would show the full
     // listing and hide the fact that output was spilled.
     result.set_output(None);
-    result.did_spill = true;
+    mark_spilled(result);
 
     Some(SpillResult {
         path,

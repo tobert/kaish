@@ -27,6 +27,7 @@ use crate::value::Value;
 /// kernel timed out. Distinguish via the returned `ExecResult.code`:
 /// `124` = kernel timeout, `130` = cancellation (Ctrl-C / `Kernel::cancel`).
 #[derive(Default, Clone)]
+#[non_exhaustive]
 pub struct ExecuteOptions {
     /// Variables exported into this call's environment (per-call overlay).
     pub vars: HashMap<String, Value>,

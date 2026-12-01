@@ -28,7 +28,7 @@ fn validate_parse_error_exits_2() {
         .expect("run kaish --validate");
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("parse error"), "stderr: {stderr}");
+    assert!(stderr.contains("1:22 [parse]"), "stderr: {stderr}");
 }
 
 #[test]

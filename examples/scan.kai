@@ -1,17 +1,14 @@
 #!/usr/bin/env kaish
-# scan.kai — kaish scans itself
-
-# Built-in git (git2-rs — no fork, no exec)
-git log --oneline | head -n 5
+# scan.kai — kaish scans itself. Run from the repository root.
+# Every command here is a builtin, so it also runs in a hermetic build.
 
 # 散/集 scatter/gather: parallel analysis across 8 workers
-echo ""
 echo "Lines of code per crate:"
 glob "crates/*/src/lib.rs" \
     | scatter --as F --limit 8 \
     | wc -l "$F" \
-    | gather \
-    | sort -k 2 -rn
+    | gather --lines \
+    | sort -k1,1rn
 
 # Parallel computation → structured JSON → jq
 echo ""
@@ -19,10 +16,10 @@ echo "Squares (parallel, as JSON):"
 seq 1 6 \
     | scatter --as N --limit 4 \
     | echo "{\"n\": $N, \"sq\": $((N * N))}" \
-    | gather --format json \
-    | jq '[.[] | .out | fromjson] | sort_by(.n)' -r
+    | gather \
+    | jq -c '[.[] | .out | fromjson] | sort_by(.n)'
 
-# for-in-$(glob) — now works! (was broken before v0.1.8)
+# for-in over $(glob …)
 echo ""
 echo "Crate Cargo.toml files:"
 for TOML in $(glob "crates/*/Cargo.toml"); do
@@ -43,4 +40,4 @@ done
 SUM=0
 for N in $(seq 1 100); do SUM=$((SUM + N)); done
 echo ""
-echo "sum(1..100) = $SUM  ·  $(tools --json | jq 'length' -r) builtins  ·  user: ${USER:-unknown}"
+echo "sum(1..100) = $SUM  ·  $(kaish-tools --json | jq 'length') builtins  ·  user: ${USER:-unknown}"

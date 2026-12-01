@@ -351,11 +351,13 @@ fn collect_cp_clobbers<'a>(
                             .await;
                         }
                     } else if backend
-                        .lstat(&dst_child)
+                        .stat(&dst_child)
                         .await
-                        .map(|i| !i.is_dir() && !i.is_symlink())
+                        .map(|i| !i.is_dir())
                         .unwrap_or(false)
                     {
+                        // `stat` follows a destination link: `cp` writes through it,
+                        // so the link's target is the file that gets clobbered.
                         out.push((dst_child.to_string_lossy().into_owned(), false));
                     }
                 }
@@ -370,10 +372,11 @@ fn collect_cp_clobbers<'a>(
             } else {
                 dst.to_path_buf()
             };
+            // `stat` follows a destination link: `cp` writes through it.
             if backend
-                .lstat(&final_dst)
+                .stat(&final_dst)
                 .await
-                .map(|i| !i.is_dir() && !i.is_symlink())
+                .map(|i| !i.is_dir())
                 .unwrap_or(false)
             {
                 out.push((final_dst.to_string_lossy().into_owned(), false));

@@ -94,7 +94,7 @@ impl Tool for Echo {
         parsed.global.apply(ctx);
 
         let mut output = words.join(" ");
-        if !parsed.no_newline && !output.is_empty() {
+        if !parsed.no_newline {
             output.push('\n');
         }
 
@@ -160,7 +160,7 @@ mod tests {
 
         let result = Echo.execute(args, &mut ctx).await;
         assert!(result.ok());
-        assert_eq!(&*result.text_out(), ""); // Empty output, no newline added
+        assert_eq!(&*result.text_out(), "\n"); // GNU: bare echo prints a newline
     }
 
     #[tokio::test]
