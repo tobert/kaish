@@ -20,13 +20,24 @@ breaking entries are marked **BREAKING**.
 - **`kaish --validate` checks scripts from the CLI without executing.** Supports `<path>`, `-` for stdin, `-e`/`--expr <command>`, `-q`/`--quiet`, and `-w`/`--warnings`, exiting `0` when valid, `1` on validation errors, and `2` on parse, usage, or file-read errors.
 - **`help` overview points to `kaish-validate`.** The top-level help page now shows `kaish-validate script.kai` and `kaish-validate -e '…'` so users and agents can discover script validation without running commands.
 
+### Changed
+
+- **BREAKING:** **`ExecuteOptions` is now `#[non_exhaustive]`.** Build it with `ExecuteOptions::new()` and the `with_*` builders. New per-call options can then land in later releases without breaking callers again.
+- **BREAKING:** **bare `echo` and `echo ""` now print a newline, matching GNU and POSIX.** Earlier releases printed nothing, so scripts lost blank lines and `echo "" | wc -c` reported `0`. `echo -n` still prints no newline.
+- **`sort -k` refuses the `M`, `h`, `d`, `i`, and `R` key modifiers.** Earlier releases accepted them and silently sorted as text. The error names the modifier and lists the supported ones: `b`, `f`, `n`, `r`, and `V`.
+
 ### Fixed
 
+- **`cp` under `set -o trash` snapshots the target of a destination symlink.** `cp new.txt link` writes through `link`, and earlier releases skipped the snapshot, so `kaish-trash` could not restore the overwritten target file.
+- **`mv` checks trash snapshots before overwriting and propagates unlink failures.** A destination changed since the snapshot now fails loud. A failed unlink no longer lets the cross-mount fallback write through a surviving destination symlink.
+- **A spilled result drops its typed `.data` value.** `.out` holds only the truncation summary, so `--json` and `$(…)` can no longer read the full payload that the spill capped.
+- **`NAME=-value` names the fix in its parse error.** `CFLAGS=-O2`, `export CFLAGS=-O2`, and `local X=-n` now report that a value starting with `-` must be quoted, and suggest `CFLAGS="-O2"`.
+- **`kaish --validate` reports parse errors as `line:col` with a source snippet.** Earlier output showed a raw byte range such as `at 5..7`, unlike the format that `-c` and validation errors use.
 - **`cp` and `mv` now snapshot into-directory and recursive overwrites under `set -o trash`.** `cp SRC DIR/`, `cp -r SRC/ DST/`, and `mv SRC DIR/` enumerate and snapshot every clobbered destination file (with CAS on `cp` children), while `-n` skips snapshotting untouched targets.
 - **Empty shell assignments, CRLF-safe `PatchOp` line edits, and lossless relative VFS routing.** `VAR=`, `local VAR=`, and `export VAR=` now assign empty strings, `PatchOp::{InsertLine, DeleteLine, ReplaceLine}` preserve CRLF and missing trailing newlines, and `VfsRouter::mount_of` preserves non-UTF-8 relative paths below mounts.
 - **Builtin fidelity improvements across `ls`, `head`, `tail`, `sort`, `sed`, and `date`.** End-of-options `--` now protects negative filenames like `-1`, `sort` supports multiple `-k` keys, `.C` char offsets, `-k2,1`, and `b`/`f`/`V` modifiers, `sed` preserves non-quiet auto-print on `p`/`s///p` and empty `//` regex reuse, and `date -d` accepts spaced `±` operators.
 - **Merged redirects preserve recorded write order.** `2>&1`, `1>&2`, and `&>` now interleave captured stdout and stderr in `StreamOrder`, matching bash on loops, functions, and external commands while falling back after spills or overflow.
-- **VFS walker, globstar matching, and `JobFs` range reads close dormant edge cases.** `FileWalker` now descends symlinked directories with `BackendWalkerFs::canonicalize` cycle checks, `GlobPath` memoizes repeated `**` backtracking, and `JobFs::read_range` slices directly.
+- **VFS walker, globstar matching, and `JobFs` range reads close dormant edge cases.** `FileWalker` with `follow_symlinks: true` (an embedder option; no builtin sets it) descends symlinked directories with cycle checks, `GlobPath` memoizes repeated `**` backtracking, and `JobFs::read_range` slices directly.
 - **macOS builds with `os-integration` now compile cleanly.** `SystemTrash` now gates `trash::os_limited` methods on platforms where the `trash` crate provides them, keeping `trash` and `trash_bytes` working on macOS while returning a clear error for listing and restore.
 - **Dropped `$(…)` futures, last-stage functions, and stage-0 panics preserve session state.** Command substitutions now restore `scope` and `user_tools` via a drop guard, last pipeline stages write back defined functions, and stage-0 panics rescue moved stdin.
 - **REPL background job notices print to stderr, and `LocalFs` stops doubling directory errors.** `notify_finished_jobs` now writes `[N] Status cmd` to stderr instead of stdout, and `LocalFs::replace` no longer repeats `is a directory`.
@@ -37,7 +48,7 @@ breaking entries are marked **BREAKING**.
 - **`OutputNode::estimated_byte_size` now matches `write_canonical` across leaves.** Text-only leaves count and write `text`, while named leaves count and write `name` so spill estimation agrees with the brace writer.
 - **Multi-file `cut` and `sort` no longer merge unterminated lines.** Both builtins now separate non-empty unterminated files with a newline boundary so the final line of file one never concatenates onto file two.
 - **External commands with redirected stdout still tee stderr to job streams.** `spawn` now fetches job streams whenever either stdout or stderr streaming is active, keeping `/v/jobs/{id}/stderr` populated when stdout is redirected.
-- **Execute-path stack usage drops by more than half.** Splitting and boxing hot execute-path futures cuts per-`$()`-level native stack from 63 KiB to 26 KiB in dev builds, letting nested execution fit on Rust's 2 MiB stack.
+- **Execute-path stack usage drops by more than half.** Splitting and boxing hot execute-path futures cuts per-`$()`-level native stack from 63 KiB to 26 KiB in dev builds, in this workspace's `opt-level = 1` dev profile. Embedder debug builds still need `RECOMMENDED_STACK_SIZE` (12 MiB).
 - **`--json` serializes typed `.data` before `OutputData`.** `seq 1 3 --json` now emits `[1,2,3]` instead of `["1","2","3"]`, and embedder tools returning both `.output` and `.data` surface `.data`; `rich_json` still wins first.
 - **Disk-spilled `OutputData` clears `ExecResult.output` and keeps formatted text.** `spill_output_data` now drops the un-truncated tree after spilling and preserves pre-formatted `.out` text (such as `ls -lR` columns and `grep` prefixes).
 - Reject unsupported parameter expansions before making a plan or running the program. Diagnostics name prefix removal, suffix removal, or pattern replacement and show a `sed` example instead of treating the expansion as a variable name.

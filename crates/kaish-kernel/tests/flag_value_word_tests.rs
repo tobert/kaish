@@ -283,5 +283,5 @@ async fn value_flag_takes_a_short_flag_value_word() {
     let tmp = tempfile::tempdir().unwrap();
     let kernel = kernel_at(tmp.path());
     let (out, code) = run(&kernel, "seq -s -n=5 1 3; echo; seq -s -e=1.50 1 2").await;
-    assert_eq!((out.as_str(), code), ("1-n=52-n=53\n1-e=1.502", 0));
+    assert_eq!((out.as_str(), code), ("1-n=52-n=53\n\n1-e=1.502", 0));
 }

@@ -1537,7 +1537,9 @@ fn parse_tokens(
                         }
                         _ => None,
                     }
-                }).unwrap_or_else(|| e.to_string());
+                })
+                .or_else(|| dash_value_after_assignment(e.span().start))
+                .unwrap_or_else(|| e.to_string());
                 ParseError { span: *e.span(), message }
             })
             .collect::<Vec<_>>()
@@ -2771,6 +2773,9 @@ const GLUED_ARGS_MESSAGE: &str = "adjacent words with no space between them are 
 /// EITHER of those (unrelated to the real paste) would be actively
 /// misleading, so this function must never be reached for them.
 fn glued_args_message(span: Span) -> String {
+    if let Some(message) = dash_value_assignment_message(span) {
+        return message;
+    }
     let word = PARSE_SOURCE.with(|source| {
         source.borrow().as_ref().and_then(|s| s.get(span.start..span.end)).map(str::to_string)
     });
@@ -2782,6 +2787,49 @@ fn glued_args_message(span: Span) -> String {
         ),
         _ => GLUED_ARGS_MESSAGE.to_string(),
     }
+}
+
+/// [`dash_value_assignment_message`] for a grammar error at `start`, the
+/// first byte of a `-` word glued to a preceding `NAME=` (`local X=-n`).
+fn dash_value_after_assignment(start: usize) -> Option<String> {
+    let name_start = PARSE_SOURCE.with(|source| {
+        let source = source.borrow();
+        let before = source.as_deref()?.get(..start)?.strip_suffix('=')?;
+        let name_len = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .count();
+        (name_len > 0).then(|| before.len() - name_len)
+    })?;
+    dash_value_assignment_message((name_start..start).into())
+}
+
+/// The message for `NAME=-value` (`CFLAGS=-O2`): the run ends at `=` and a
+/// flag-shaped word follows with no space. `None` for any other run.
+fn dash_value_assignment_message(span: Span) -> Option<String> {
+    PARSE_SOURCE.with(|source| {
+        let source = source.borrow();
+        let text = source.as_deref()?;
+        let name = text.get(span.start..span.end)?.strip_suffix('=')?;
+        let is_name = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !is_name {
+            return None;
+        }
+        let rest = text.get(span.end..)?;
+        if !rest.starts_with('-') {
+            return None;
+        }
+        let value_len = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')'))
+            .unwrap_or(rest.len());
+        let value = &rest[..value_len];
+        Some(format!(
+            "`{name}={value}`: a value that starts with `-` must be quoted; \
+             write {name}=\"{value}\""
+        ))
+    })
 }
 
 /// The message for a `]` the grammar could not place, the token at

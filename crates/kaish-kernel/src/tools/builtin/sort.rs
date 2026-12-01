@@ -36,7 +36,7 @@ struct SortArgs {
     #[arg(short = 'u', long = "unique")]
     unique: bool,
 
-    /// Sort by field key spec, 1-indexed, repeatable (-k)
+    /// Sort by a field key such as `2,2n`, 1-indexed and repeatable. Key modifiers: b, f, n, r, V.
     #[arg(short = 'k', long = "key")]
     key: Vec<String>,
 
@@ -334,8 +334,19 @@ fn parse_field_and_modifiers(
             'r' => flags.reverse = true,
             'b' => flags.ignore_leading_blanks = true,
             'f' => flags.ignore_case = true,
-            // d, i, M, h, R — accepted without error for compatibility.
-            _ => {}
+            other => {
+                let name = match other {
+                    'M' => " (month sort)",
+                    'h' => " (human-numeric sort)",
+                    'd' => " (dictionary order)",
+                    'i' => " (ignore nonprinting)",
+                    'R' => " (random sort)",
+                    _ => "",
+                };
+                return Err(format!(
+                    "key modifier '{other}'{name} is not supported; use b, f, n, r, or V"
+                ));
+            }
         }
     }
 
@@ -593,8 +604,16 @@ fn extract_leading_number(s: &str) -> f64 {
         return 0.0;
     }
 
+    // GNU `sort -n` reads a prefix with no digits (`-.`, `+.`) as 0.
+    if !chars[..end].iter().any(|c| c.is_ascii_digit()) {
+        return 0.0;
+    }
     let num_str: String = chars[..end].iter().collect();
-    num_str.parse().unwrap_or(0.0)
+    // An optional sign, digits, and an optional `.digits` always parse as f64.
+    match num_str.parse() {
+        Ok(number) => number,
+        Err(error) => unreachable!("numeric prefix {num_str:?} failed to parse: {error}"),
+    }
 }
 
 #[cfg(test)]

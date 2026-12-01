@@ -504,10 +504,21 @@ async fn cas_write(
     expected: Option<&OverwriteExpectation>,
     mode: crate::backend::WriteMode,
 ) -> Result<(), crate::backend::BackendError> {
-    // A re-read or re-digest failure propagates loudly — never
-    // `unwrap_or_default()` to empty bytes, which would false-match an empty
-    // snapshot (silent overwrite) or report a bogus "file changed" for a real
-    // I/O error. A target that vanished since the gate is a change → abort.
+    verify_unchanged(backend, resolved, expected).await?;
+    backend.write(resolved, content, mode).await
+}
+
+/// Fail when `resolved` no longer holds the bytes the trash snapshot saw.
+/// `None` means the path was not snapshotted, so there is nothing to check.
+pub(crate) async fn verify_unchanged(
+    backend: &dyn KernelBackend,
+    resolved: &Path,
+    expected: Option<&OverwriteExpectation>,
+) -> Result<(), crate::backend::BackendError> {
+    // A re-read failure propagates loudly — never `unwrap_or_default()` to
+    // empty bytes, which would false-match an empty snapshot (silent
+    // overwrite) or report a bogus "file changed" for a real I/O error. A
+    // target that vanished since the gate is a change → abort.
     match expected {
         Some(OverwriteExpectation::Bytes(exp)) => {
             let current = backend
@@ -516,10 +527,10 @@ async fn cas_write(
             if current != *exp {
                 return Err(concurrent_change_error(resolved));
             }
+            Ok(())
         }
-        None => {}
+        None => Ok(()),
     }
-    backend.write(resolved, content, mode).await
 }
 
 /// One wording for "somebody else wrote this while the write-model gate was

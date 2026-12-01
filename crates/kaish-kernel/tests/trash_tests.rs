@@ -774,3 +774,45 @@ async fn cp_and_mv_into_directory_and_recursive_snapshot_clobbered_files() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cp_through_destination_symlink_snapshots_the_target() {
+    let dir = tempdir();
+    std::fs::write(dir.path().join("important.txt"), "keep me\n").expect("write target");
+    std::os::unix::fs::symlink("important.txt", dir.path().join("link")).expect("symlink");
+    std::fs::write(dir.path().join("new.txt"), "new\n").expect("write source");
+
+    let mock = Arc::new(MockTrash::default());
+    let session = kernel_with_trash(dir.path(), &mock);
+    run(&session, "set -o trash").await;
+
+    let r = run(&session, "cp new.txt link").await;
+    assert_eq!(r.code, 0, "err: {}", r.err);
+    let snaps = mock.snapshots();
+    assert_eq!(snaps.len(), 1, "cp through a link must snapshot its target: {snaps:?}");
+    assert_eq!(snaps[0].1, b"keep me\n");
+    assert_eq!(std::fs::read_to_string(dir.path().join("important.txt")).expect("read"), "new\n");
+}
+
+#[tokio::test]
+async fn mv_repeated_destination_under_trash_moves_every_source() {
+    let dir = tempdir();
+    for sub in ["d1", "d2", "dst"] {
+        std::fs::create_dir_all(dir.path().join(sub)).expect("mkdir");
+    }
+    std::fs::write(dir.path().join("d1/a.txt"), "from-d1\n").expect("write d1");
+    std::fs::write(dir.path().join("d2/a.txt"), "from-d2\n").expect("write d2");
+    std::fs::write(dir.path().join("dst/a.txt"), "old\n").expect("write dst");
+
+    let mock = Arc::new(MockTrash::default());
+    let session = kernel_with_trash(dir.path(), &mock);
+    run(&session, "set -o trash").await;
+
+    let r = run(&session, "mv d1/a.txt d2/a.txt dst/").await;
+    assert_eq!(r.code, 0, "repeated destination in mv must succeed: {}", r.err);
+    assert_eq!(std::fs::read_to_string(dir.path().join("dst/a.txt")).expect("read"), "from-d2\n");
+    let snaps = mock.snapshots();
+    assert_eq!(snaps.len(), 1, "the pre-existing destination is snapshotted once: {snaps:?}");
+    assert_eq!(snaps[0].1, b"old\n");
+}

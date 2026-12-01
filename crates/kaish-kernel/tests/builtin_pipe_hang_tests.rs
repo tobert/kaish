@@ -150,10 +150,7 @@ async fn run_with_deadline(kernel: &Kernel, script: &str) -> (ExecResult, Durati
         HANG,
         kernel.execute_with_options(
             script,
-            ExecuteOptions {
-                timeout: Some(HANG_DEADLINE),
-                ..Default::default()
-            },
+            ExecuteOptions::new().with_timeout(HANG_DEADLINE),
         ),
     )
     .await
