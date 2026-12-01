@@ -14,15 +14,15 @@ dangerous ones. It also adds a JSON data model. The resulting language is
 basically plain shell for simple things, while having direct support for
 JSON manipulation.
 
-The builtins — grep, sed, awk, find, and ninety-odd more — run in-process, so most
+The builtins — grep, sed, awk, find, and about a hundred more — run in-process, so most
 text processing never needs `fork()` or `exec()`. All file I/O goes through a
 virtual filesystem that can pass through, stay in memory, or overlay the two.
 An embedded kaish gives an agent a complete scripting environment that can be
 constrained naturally.
 
-**Try it now:** [tobert.github.io/kaish-extras](https://tobert.github.io/kaish-extras/) —
-the kernel compiled to wasm, running entirely in your browser tab. No install,
-no server; the playground is seeded with kaish's own source so you can `grep`
+**Try it now:** [tobert.github.io/kaish-extras](https://tobert.github.io/kaish-extras/)
+runs the kernel compiled to WebAssembly right in your browser tab. No install or
+server required; the playground is seeded with kaish's own source so you can `grep`
 the shell's implementation from inside the shell.
 
 ## Why a shell for agents?
@@ -69,8 +69,8 @@ kaish is sh-like but not a full Bourne shell or bash. The idea is to preserve th
 language that comes naturally, while providing better pre-execution
 syntax checking, easy embedding, and a VFS abstraction to help with sandboxing.
 
-- **JSON data model** — kaish's native values are JSON types: strings, numbers, booleans, arrays, and records.
-- **Single brackets are JSON** - `[` is for json arrays and records, `[[` is for branching
+- **JSON data model** — kaish's native values are JSON types: strings, numbers, booleans, arrays, and records
+- **Single brackets are JSON** — `[` is for JSON arrays and records, `[[` is for branching
 - **No implicit word splitting** — `$VAR` is always one value, never split on spaces
 - **Line iteration in for-loops** — a `for` head splits text on `\n` only, never on whitespace within a line: `for line in $(cat file)`, `for i in $(seq 1 5)`, and `for f in $(ls)` all iterate the same way
 - **Explicit splitting** — use `split "$VAR"` for whitespace/delimiter/regex splitting
@@ -93,7 +93,7 @@ fi
 
 # ** recurses; the glob builtin adds options such as --exclude.
 # Like $(find ...), $(glob ...) binds text, one path per line.
-for file in $(glob **/*.log --exclude="*.tmp.log"); do
+for file in $(glob "**/*.log" --exclude="*.tmp.log"); do
     echo "logfile: $file"
 done
 
@@ -114,12 +114,9 @@ for host in $(keys $SERVERS); do
     echo "$host -> ${SERVERS[$host]}"
 done
 
-# glob patterns expand inline, or use the glob builtin for options
-glob "**/*.rs" --exclude="*_test.rs"
-
-# parallel execution with scatter/gather — --as N binds $N in each worker;
-# --limit caps concurrency; gather emits one JSONL record per worker
-seq 1 10 | scatter --as N --limit 4 | echo "processing $N" | gather
+# anchored edits: read line hashes, then edit with compare-and-set safety
+cat --hashline config.toml                   # 3:a8c7:port = 8080
+edit config.toml 3:a8c7 'port = 9090'        # fails loudly if line 3 changed
 ```
 
 See [docs/LANGUAGE.md](docs/LANGUAGE.md) for the complete language reference, or
@@ -170,18 +167,15 @@ tokio = { version = "1", features = ["full"] }
 ```
 
 ```rust
-use kaish_kernel::{Kernel, KernelConfig, VfsMountMode};
+use kaish_kernel::{Kernel, KernelConfig};
 use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Sandboxed to one directory. The default build can't spawn processes
-    // at all — external commands are an opt-in cargo feature (`subprocess`).
-    let config = KernelConfig::named("my-agent")
-        .with_vfs_mode(VfsMountMode::Sandboxed {
-            root: Some(PathBuf::from("/path/to/workspace")),
-        })
-        .with_cwd(PathBuf::from("/path/to/workspace"));
+    // Sandboxed to one directory, with default agent limits (8 KiB output cap,
+    // 64 MiB in-memory scratch budget). External commands are compiled out by
+    // default unless you enable the `subprocess` cargo feature.
+    let config = KernelConfig::agent_with_root(PathBuf::from("/path/to/workspace"));
     let kernel = Kernel::new(config)?;
 
     let result = kernel.execute(r#"ls | grep '\.rs$' | head -n 3"#).await?;
@@ -193,14 +187,14 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-The kernel is hermetic by default — it never reads the OS environment (the
-frontend supplies vars), and the OS-touching capability features (`subprocess`,
-`host`, `os-integration`, `tokens`) are opt-in cargo features, so every way to
-reach the host is explicit. Every `execute()` returns an `ExecResult` with
-clean text output, an optional typed `data` payload (`--json` on any command),
-and an exit code agents can branch on: `2` is a usage error or a refusal that
-names what to do instead (e.g. `kaish-trash empty` without `--confirm`), `3`
-means output was truncated, `124` is a timeout.
+The kernel is hermetic by default. It never reads the host environment (the
+embedder supplies variables), and OS-touching capabilities (`subprocess`,
+`host`, `os-integration`, `tokens`) are opt-in cargo features.
+
+Every `execute()` returns an `ExecResult` with text output, an optional typed
+`data` payload (`--json` on any command), and predictable exit codes: `2` for
+usage errors or refusals that name the fix, `3` when output was truncated, and
+`124` for timeouts.
 
 [docs/EMBEDDING.md](docs/EMBEDDING.md) is the full guide: kernel construction,
 capability features, `ExecuteOptions`, custom tools, the exit-code contract, and
@@ -210,10 +204,6 @@ thread stack sizing.
 live in the embedders. [**kaibo**](https://github.com/tobert/kaibo) is the
 showcase: agents with kaish powers in an MCP (or CLI). Kaibo agents have a kaish
 shell tool for exploring filesystems and text.
-
-**Not embedding, just curious?** [**kaish-extras**](https://github.com/tobert/kaish-extras)
-compiles the kernel to `wasm32-unknown-unknown` and runs it in a browser tab —
-try it at [tobert.github.io/kaish-extras](https://tobert.github.io/kaish-extras/).
 
 ## Builtins
 
@@ -228,10 +218,8 @@ kaish builtins run in-process, and replace calls to the host OS tools.
   as expected.
 - **80/20** — implement the features used 80% of the time, deliberately omit the 20% that add
   complexity without proportional value.
-- **GNU regex, exactly** — `grep` and `sed` read GNU BRE by default, exactly as GNU grep and GNU
-  sed do: `grep 'fn consult('`/`sed -n '/fn consult(/p'` match a literal paren, `grep 'a\|b'`/
-  `sed 's/a\|b/x/'` alternate, and `-E`/`-r` takes strict ERE. `awk` has no BRE — it reads gawk's
-  ERE, where the bare forms above are already the operators and `\|`/`\(…\)` are already literal.
+- **GNU regex** — `grep` and `sed` use GNU BRE by default (`-E`/`-r` for ERE), and `awk` uses
+  ERE, matching GNU tools.
 
 | Category | Tools |
 |----------|-------|
@@ -245,27 +233,28 @@ kaish builtins run in-process, and replace calls to the host OS tools.
 
 ## Safety rails
 
-- Builtins go through the VFS and see only its mounts — the agent preset
-  sandboxes to `$HOME` + `/tmp`, with `/v/` as in-memory scratch under a
-  64 MiB budget.
-- **External commands — resolved via `PATH` or a direct path — run against the
-  real filesystem** — the VFS sandbox does not apply to them. Block them at
-  runtime with `allow_unwrapped_commands=false` (it allows any program that is
-  not a wrapped command: PATH lookup, `exec`, `spawn`, `env CMD`), or build
-  without the `subprocess` capability feature and they don't exist at all.
-- `--overlay` makes a call copy-on-write: writes stay in memory unless the
-  script runs `kaish-vfs commit`.
-- `set -o trash` (or `KAISH_TRASH=1`) diverts deletes and truncating
-  overwrites to the freedesktop.org Trash instead of destroying the prior
-  content, so a mistake is recoverable. `kaish-trash empty --confirm` is the
-  one operation that always asks — it discards the recovery net itself, and
-  no session setting turns that ask off.
-- kaish itself does not decide whether a statement may run — an embedder
-  reads `plan_program(source)` for each statement's commands and variables
-  and decides for itself, before anything executes.
+- Builtins go through the VFS and see only its mounts. The agent presets
+  (`KernelConfig::agent()` and `agent_with_root()`) sandbox to `$HOME` (or a
+  chosen root) plus `/tmp`, with `/v/` as in-memory scratch under a 64 MiB
+  budget.
+- **External commands run against the real filesystem.** The VFS sandbox does
+  not apply to programs resolved via `PATH` or a direct path. Block them at
+  runtime with `allow_unwrapped_commands = false` (blocks `PATH` lookup, `exec`,
+  `spawn`, and `env CMD` while still allowing explicitly wrapped commands), or
+  omit the `subprocess` cargo feature to compile process spawning out entirely.
+- **Overlay mode (`kaish --overlay` or `KernelConfig::with_overlay(true)`)**
+  makes writes copy-on-write. Changes stay in memory unless the script runs
+  `kaish-vfs commit`.
+- **Trash mode (`set -o trash` or `KAISH_TRASH=1`)** diverts deletes and
+  truncating overwrites to the freedesktop.org Trash so mistakes are
+  recoverable. `kaish-trash empty --confirm` always requires explicit
+  confirmation because it discards that recovery net.
+- **Pre-execution planning:** kaish itself does not decide whether a statement
+  may run. An embedder can call `plan_program(source)` to inspect each
+  statement's commands and variables before anything executes.
 
 Trash semantics are covered in [docs/LANGUAGE.md](docs/LANGUAGE.md); the
-embedder-facing `plan_program` contract in [docs/EMBEDDING.md](docs/EMBEDDING.md).
+embedder-facing `plan_program` contract is in [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Why build 会sh?
 
@@ -280,28 +269,21 @@ to provide agents with a read-only shell.
 git clone https://github.com/tobert/kaish
 cd kaish
 cargo build --release
-cargo test --all
-cargo clippy --all --all-targets -- -D warnings
 ```
 
-CI runs five gates on every PR and push to `main`: tests, clippy, rustdoc, a
-no-default-features test run of the kernel (the capability-feature sandbox), and a
-`wasm32-wasip1` build of `kaish-wasi`. [AGENTS.md](AGENTS.md), "Gates" lists the
-commands. See
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml); releases to crates.io
-are cut manually, so that one workflow is the whole CI story.
+## Documentation
+
+- [docs/LANGUAGE.md](docs/LANGUAGE.md) — full language reference
+- [docs/EMBEDDING.md](docs/EMBEDDING.md) — embedding guide, capability features, custom tools, and exit codes
+- [docs/editing-for-agents.md](docs/editing-for-agents.md) — anchored `edit`, `--hashline`, `diff`, and `patch`
+- [docs/kaish-overlayfs.md](docs/kaish-overlayfs.md) — copy-on-write overlay VFS mode
+- [docs/NAMING.md](docs/NAMING.md) — variable, hook, and builtin naming conventions
+- In-band help inside any session: `help`, `help syntax`, `help builtins`, `help <tool>`
 
 ## Contributing
 
-Agent-generated PRs are welcome! 🤖 This project is built with AI agents and we
-love seeing what other agents come up with. **All changes go through a PR.**
-
-Be sure to have your agent read [AGENTS.md](AGENTS.md). Most of what we do for
-kaish is a standard open source process.
-
-Please review your code before submitting PRs. [kaibo](https://github.com/tobert/kaibo)
-subagents use kaish as their read-only shell and it does a great job of finding defects
-before committing or pushing that PR.
+PRs from humans and AI agents are welcome. See [AGENTS.md](AGENTS.md) for repo
+layout, test gates, and PR conventions.
 
 ## License
 
