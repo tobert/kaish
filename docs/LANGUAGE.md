@@ -731,6 +731,8 @@ find . -name --help            # --help is the name to match
 
 ```sh
 tool-a | tool-b | tool-c        # pipe stdout → stdin
+tool-a |
+  tool-b                      # continue the pipeline on the next line
 tool > file                     # redirect stdout
 tool >> file                    # append stdout
 tool < file                     # stdin from file
@@ -916,6 +918,10 @@ bare parse failure.
 cmd1 && cmd2                    # run cmd2 only if cmd1 succeeds
 cmd1 || cmd2                    # run cmd2 only if cmd1 fails
 mkdir /tmp/work && cd /tmp/work && echo "ready"
+mkdir /tmp/work &&
+  cd /tmp/work &&
+  echo "ready" ||
+  echo "setup failed"
 
 ! true                          # negates a pipeline's exit status: 0 → 1
 ! grep -q pattern file | wc -l  # binds to the WHOLE pipeline, below && / ||
@@ -924,6 +930,9 @@ mkdir /tmp/work && cd /tmp/work && echo "ready"
 f() { ! cmd; }; f &             # negate inside the job, then background the call
 ! cmd &                         # error — kaish refuses; bash silently drops the negation here
 ```
+
+A newline after `&&`, `||`, or `|` continues the command. Blank lines and
+comments can appear before the next operand.
 
 > **Output model:** kaish concatenates statement outputs verbatim, like bash — `printf "a"; printf "b"` and `printf "a" && printf "b"` both yield `ab`, with no separator inserted between commands. A line break appears only when a command emits its own (e.g. `echo`, which appends a trailing newline). No implicit per-statement separator is added.
 

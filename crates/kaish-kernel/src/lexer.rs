@@ -2854,11 +2854,7 @@ enum StmtHead {
 }
 
 /// Tokens that terminate a statement (or arm/branch) and reset the
-/// statement-head DFA. `Newline` is deliberately absent from the FRAME
-/// reset set (multiline list/record literals are legal — the parser
-/// consumes interior newlines) but does reset the DFA when no literal is
-/// open, and pops dangling `Test` frames (kaish's `[[ ]]` grammar is
-/// single-line).
+/// statement-head DFA. The frame stack also tracks multiline literals and tests.
 pub(crate) fn is_statement_boundary(token: &Token) -> bool {
     // `LBrace`/`RBrace` also reset the DFA, but they have dedicated match
     // arms (record-literal vs block-brace discrimination) that run before
@@ -2910,10 +2906,14 @@ fn compute_value_context(tokens: &[Spanned<Token>]) -> Vec<ValueContext> {
     // correctly), and the tracker naturally resets once the target's
     // glued run ends, so it never leaks past one `push` invocation.
     let mut push_target = PushTarget::None;
+    let mut follows_logical_operator = false;
 
     for i in 0..tokens.len() {
         let tok = &tokens[i].token;
         let span = &tokens[i].span;
+        if !matches!(tok, Token::Newline | Token::Comment | Token::LineContinuation) {
+            follows_logical_operator = matches!(tok, Token::And | Token::Or);
+        }
 
         let floor = *scope_floors.last().unwrap_or(&0);
         let top = frames.last().copied();
@@ -3216,14 +3216,11 @@ fn compute_value_context(tokens: &[Spanned<Token>]) -> Vec<ValueContext> {
                 expect_value = true;
             }
             t if is_statement_boundary(t) => {
-                // Reset the statement DFA; pop dangling literal frames at
-                // hard separators. Newline keeps List/Record open
-                // (multiline literals are legal) but closes Test (the
-                // `[[ ]]` grammar is single-line).
+                // Newline keeps lists and records open. Tests span lines after `&&` or `||`.
                 *scopes.last_mut().unwrap_or_else(|| unreachable!("scopes never empty")) =
                     StmtHead::Start;
                 match t {
-                    Token::Newline => {
+                    Token::Newline if !follows_logical_operator => {
                         while frames.len() > floor && frames.last() == Some(&Frame::Test) {
                             frames.pop();
                         }

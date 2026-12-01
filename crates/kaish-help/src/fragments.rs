@@ -556,6 +556,8 @@ f() { ! cmd; }; f &       # negate inside a function, then background the call
 ! cmd &                   # error — wrap negation in a function to background it
 ```
 
+Put a newline after `&&`, `||`, or `|` to continue on the next line.
+
 `!` binds only to the pipeline that follows, not the whole chain. `! a && b` parses as `(! a) && b`, so `! true && echo x` never prints `x`. A negated statement never trips `set -e`. See `help syntax` → Shell Options for the `! grep -q` hazard."#,
     ),
     syntax_section(

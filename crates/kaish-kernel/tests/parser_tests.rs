@@ -370,6 +370,35 @@ fn parser_precedence_deeply_chained() {
     parse_and_snapshot("precedence_deeply_chained", "a || b || c && d && e");
 }
 
+#[rstest]
+#[case("a &&\n  b ||\n  c\nd", "a && b || c; d")]
+#[case("a ||\r\n\r\n# continue\r\nb &&\r\nc", "a || b && c")]
+#[case("a |\n# next stage\nb |\n c", "a | b | c")]
+#[case("echo $(a ||\n b &&\n c)", "echo $(a || b && c)")]
+#[case("echo \"$(a &&\n b)\"", "echo \"$(a && b)\"")]
+#[case("if a &&\n b ||\n c; then d; fi", "if a && b || c; then d; fi")]
+#[case("[[ -f a ||\n -d b &&\n -e c ]]", "[[ -f a || -d b && -e c ]]")]
+#[case("[[ a in [b] ||\n# next test\nb in [b] ]]", "[[ a in [b] || b in [b] ]]")]
+fn newline_after_operator_preserves_the_program(#[case] source: &str, #[case] inline: &str) {
+    assert_eq!(
+        parse(source).expect("multiline program"),
+        parse(inline).expect("inline program")
+    );
+}
+
+#[rstest]
+#[case("a &&\n")]
+#[case("a ||\n# no right operand\n")]
+#[case("a &&\n; b")]
+#[case("a |\n")]
+#[case("a\n&& b")]
+#[case("\n|| b")]
+#[case("echo $(a ||\n)")]
+#[case("case x in x |\n y) echo yes;; esac")]
+fn continuation_still_requires_an_operand(#[case] source: &str) {
+    expect_parse_error(source);
+}
+
 // =============================================================================
 // STATEMENT-LEVEL ! (PIPELINE NEGATION)
 // =============================================================================
