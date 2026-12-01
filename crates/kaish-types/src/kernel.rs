@@ -17,6 +17,10 @@ use crate::value::Value;
 /// Construct with `ExecuteOptions::new()` and the chainable `with_*` builders,
 /// or via `Default`.
 ///
+/// The struct is `#[non_exhaustive]`: outside this crate a struct literal, or
+/// `ExecuteOptions { timeout, ..Default::default() }`, does not compile. Use
+/// the builders so new options can land without breaking callers.
+///
 /// # Cancellation vs. timeout — embedder note
 ///
 /// If a `cancel_token` is supplied, it is **raced** against the kernel's
@@ -214,15 +218,6 @@ impl ExecuteOptions {
     /// back with `kaish_kernel::current_invocation::<T>()`.
     pub fn with_invocation<T: Send + Sync + 'static>(mut self, value: T) -> Self {
         self.invocation = Some(std::sync::Arc::new(value));
-        self
-    }
-
-    /// Attach a pre-boxed invocation identity (see [`Self::with_invocation`]).
-    pub fn with_invocation_arc(
-        mut self,
-        value: std::sync::Arc<dyn std::any::Any + Send + Sync>,
-    ) -> Self {
-        self.invocation = Some(value);
         self
     }
 }

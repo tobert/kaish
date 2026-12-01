@@ -783,6 +783,11 @@ let result = kernel.execute_with_options(
 > **Note:** `ExecuteOptions::with_vars` replaces `Kernel::execute_with_vars`,
 > which is **deprecated**.
 
+> **v0.20.0:** `ExecuteOptions` is `#[non_exhaustive]`. A struct literal or
+> `ExecuteOptions { timeout, ..Default::default() }` outside the crate no
+> longer compiles; build it with `ExecuteOptions::new()` and the `with_*`
+> builders.
+
 Fields:
 
 - **`vars`** — per-invocation variable overlay with bash function-local
