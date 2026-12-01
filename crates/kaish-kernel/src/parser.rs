@@ -1257,6 +1257,15 @@ pub struct ParseError {
     pub message: String,
 }
 
+impl From<lexer::Spanned<lexer::LexerError>> for ParseError {
+    fn from(error: lexer::Spanned<lexer::LexerError>) -> Self {
+        Self {
+            span: error.span.into(),
+            message: format!("lexer error: {}", error.token),
+        }
+    }
+}
+
 impl ParseError {
     /// Format the error against the original source, emitting a 1-indexed
     /// `line:col [parse]: <message>` prefix and a snippet of the offending
@@ -1338,14 +1347,8 @@ fn quoted_cmd_subst_close(remainder: &str) -> Result<Span, String> {
 /// Parse kaish source code into a Program AST.
 pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
     // Tokenize with logos
-    let (tokens, gaps) = lexer::tokenize_with_continuation_gaps(source).map_err(|errs| {
-        errs.into_iter()
-            .map(|e| ParseError {
-                span: (e.span.start..e.span.end).into(),
-                message: format!("lexer error: {}", e.token),
-            })
-            .collect::<Vec<_>>()
-    })?;
+    let (tokens, gaps) = lexer::tokenize_with_continuation_gaps(source)
+        .map_err(|errors| errors.into_iter().map(ParseError::from).collect::<Vec<_>>())?;
 
     // Convert tokens to (Token, SimpleSpan) pairs
     let tokens: Vec<(Token, Span)> = tokens

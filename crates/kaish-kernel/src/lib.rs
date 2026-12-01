@@ -18,6 +18,7 @@ pub(crate) mod backend_walker_fs;
 pub mod dispatch;
 pub mod duration;
 pub mod error;
+mod format_source;
 pub mod fragment;
 pub mod help;
 pub mod ignore_config;
@@ -115,5 +116,6 @@ pub use tools::{ExecContext, Tool, ToolEffect, ToolRegistry};
 pub use ast::plan::{
     plan_program, PlannedStatement, KAISH_BUILD_DATE, KAISH_GIT_HASH, KAISH_VERSION,
 };
+pub use format_source::format_source;
 pub use fragment::{expand_fragment, FragmentError};
 pub use kaish_types::plan::{Expansion, FragmentAddr, Hole, PlannedHeredoc};

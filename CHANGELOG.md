@@ -18,6 +18,7 @@ breaking entries are marked **BREAKING**.
 
 ### Added
 
+- **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
 - **`CommandDispatcher` gains defaulted `snapshot_user_tools` and `restore_user_tools` methods.** Custom dispatchers stay source-compatible while `Kernel` uses them so function definitions in the last stage of a pipeline write back to the caller.
 - **BREAKING:** for struct-literal `ExecuteOptions` callers, **added `ExecuteOptions::invocation` and `with_invocation`**. Propagates a typed embedder value via `kaish_kernel::current_invocation::<T>()` across foreground commands, pipelines, scatter workers, and `&` jobs without requiring tracing.
 - **`&` job lifetimes are exposed on `ExecResult` and `JobManager`.** `ExecResult::background_jobs` lists every spawned `JobId` in spawn order. `JobManager::wait_jobs` and `JobManager::invocation::<T>` let embedders await completion and attribute delayed writes.
