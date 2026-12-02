@@ -33,22 +33,24 @@ Verify the repo is ready for release:
    answer; pass `-D warnings` or grep the output.
 4. Run `cargo test --all` — all must pass
 5. Run `cargo insta test --check` — no pending snapshots
-6. Confirm the crates.io token is live: `cargo owner --list kaish-types`.
-   It must print the owner and exit 0.
+6. Ask the user whether the crates.io token is fresh (issued recently, with
+   publish-update scope). `cargo owner --list` is **not** a token check: it
+   succeeded in the 0.20.0 release while `cargo publish` returned 403. Do not
+   treat it as proof. The real proof is the first `cargo publish` in Phase 8,
+   which is why the tag is pushed only after it succeeds.
 
 If any check fails, stop and report. Do not proceed.
 
-**Why the token check is here and not in Phase 8.** It is the only
-pre-flight that cannot be recovered cheaply. Phases 1–7 are reversible —
-a branch can be re-cut, a tag deleted and re-pushed — but they all run
-*before* the first `cargo publish`, so an expired token fails at the
-single most expensive moment: after the bump PR has merged and the tag is
-public. `cargo publish --dry-run` does **not** cover this; it skips
-authentication entirely and reports success with a dead token. Only a
-call that actually authenticates proves the token, and `cargo owner
---list` is the cheapest one.
+**Why the token question is here.** An expired token fails at the first
+`cargo publish`, after the bump PR has merged. `cargo publish --dry-run`
+skips authentication entirely, and `cargo owner --list` and `GET
+/api/v1/me` do not reflect publish rights (a scoped token that cannot
+publish passes the first; a valid token gets 403 on the second). No
+harmless call proves publish scope, so the skill orders the irreversible
+steps to make the failure cheap: publish `kaish-types` first (Phase 8,
+step 1) and push the tag only after it lands.
 
-Receipt: the 0.16.0 release 403'd on `cargo publish -p kaish-types` with
+Receipts: the 0.16.0 and 0.20.0 releases both 403'd on `cargo publish -p kaish-types` with
 "authentication failed", after #408 was merged and `v0.16.0` was tagged
 and pushed. Nothing was published (the 403 lands before upload, and both
 crates still read 0.15.0 afterward), but the release stopped dead until a
@@ -224,17 +226,18 @@ point at the commit that actually lands on `main`, which may be a squash commit)
 6. Ask the user to confirm merging, then merge to `main`
    (`gh pr merge --squash --delete-branch` unless the user prefers a merge commit).
 
-## Phase 7: Tag and Push from main
+## Phase 7: Tag from main
 
-Now that the bump is on `main`, tag it there and push the tag:
+Now that the bump is on `main`, tag it there (locally):
 
 1. `git switch main && git pull origin main` — fast-forward to the merged bump
 2. Confirm `HEAD` carries the bump: `grep '^version' Cargo.toml` shows `$ARGUMENTS`,
    and `git log -1 --oneline` is the bump commit
 3. Create the annotated tag at this commit:
    `git tag -a v$ARGUMENTS -m "Release v$ARGUMENTS"`
-4. Ask the user to confirm pushing the tag, then: `git push origin v$ARGUMENTS`
-   (the commit is already on `origin/main` from the merge — only the tag is pushed)
+4. Do **not** push the tag yet. It is pushed in Phase 8, right after
+   `kaish-types` publishes, so a dead token cannot leave a public tag
+   with nothing published. Ask the user to confirm that plan.
 
 ## Phase 8: Publish to crates.io
 
@@ -244,6 +247,8 @@ its dependents can be published. Wait 15 seconds between publishes.
 
 ```
 cargo publish -p kaish-types
+# STOP if this fails (403 = bad or expired token): nothing is public yet.
+# On success, push the tag: git push origin v$ARGUMENTS
 # wait 15s — tier 2 depends only on kaish-types (kaish-glob on nothing)
 cargo publish -p kaish-glob
 cargo publish -p kaish-tool-api
