@@ -933,6 +933,8 @@ f() { ! cmd; }; f &             # negate inside the job, then background the cal
 
 A newline after `&&`, `||`, or `|` continues the command. Blank lines and
 comments can appear before the next operand.
+If the operator ends a heredoc introducer line, put the next operand after
+the heredoc delimiter.
 
 > **Output model:** kaish concatenates statement outputs verbatim, like bash — `printf "a"; printf "b"` and `printf "a" && printf "b"` both yield `ab`, with no separator inserted between commands. A line break appears only when a command emits its own (e.g. `echo`, which appends a trailing newline). No implicit per-statement separator is added.
 

@@ -51,6 +51,8 @@ async fn cmdsubst_or_then_and_left_assoc() {
 #[case("true ||\n  # skip the fallback\n  echo skipped &&\n  echo next", "next")]
 #[case("false &&\n  echo skipped ||\n  echo fallback", "fallback")]
 #[case("cat <<EOF |\nhello\nEOF\n  wc -c", "6")]
+#[case("cat <<EOF &&\nhello\nEOF\n  echo after", "hello\nafter")]
+#[case("cat <<EOF ||\nhello\nEOF\n  echo skipped", "hello")]
 #[tokio::test]
 async fn multiline_operators_execute_as_one_chain(#[case] source: &str, #[case] expected: &str) {
     assert_eq!(out(source).await, expected);
