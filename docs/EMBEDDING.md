@@ -1335,10 +1335,12 @@ test -f notes.md &&
 echo done
 ```
 
-The formatter works on outer command lists. It preserves comments, quoted
-text, nested constructs, and all source through the last heredoc. It checks
-the parsed program before returning the rewrite and returns the input when
-it cannot verify a rewrite. Formatting requires no kernel or execution.
+The formatter breaks separators between commands on the same line in outer
+command lists. It preserves comments, quoted text, and nested constructs.
+When the source includes a heredoc, formatting starts after the last heredoc
+so the body keeps its original byte offset. The formatter checks the parsed
+program and returns the input when it cannot verify a rewrite. Formatting
+requires no kernel or execution.
 
 ### Command analysis: `plan_program`
 

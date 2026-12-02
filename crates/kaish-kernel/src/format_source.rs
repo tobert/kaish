@@ -7,8 +7,8 @@ use crate::parser::{ParseError, parse};
 ///
 /// Breaks same-line statement separators and indents the operands that follow
 /// `&&`, `||`, and `|`. Preserves comments, quoting, and the contents of
-/// compound commands, substitutions, and literals. Source through the last
-/// heredoc is preserved so its body and source offsets stay intact.
+/// compound commands, substitutions, and literals. The entire prefix through
+/// the last heredoc is preserved so its body and source offsets stay intact.
 ///
 /// Returns parse errors for invalid input. If a proposed rewrite would fail to
 /// parse or change the parsed program, returns the original source.
@@ -54,7 +54,7 @@ fn reflow(source: &str, tokens: &[Spanned<Token>]) -> String {
         .filter(|text| *text == "\r\n")
         .unwrap_or("\n");
 
-    let mut closers = Vec::new();
+    let mut scopes = Vec::new();
     let mut formatted = String::with_capacity(source.len());
     let mut copied_through = 0;
 
@@ -62,29 +62,7 @@ fn reflow(source: &str, tokens: &[Spanned<Token>]) -> String {
         let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
         let next = tokens.get(index + 1);
         match item.token {
-            Token::LBrace => closers.push(Token::RBrace),
-            Token::LBracket => closers.push(Token::RBracket),
-            Token::LParen | Token::CmdSubstStart => closers.push(Token::RParen),
-            Token::If | Token::For | Token::While | Token::Case
-                if at_keyword_boundary(previous, next) =>
-            {
-                closers.push(match item.token {
-                    Token::If => Token::Fi,
-                    Token::Case => Token::Esac,
-                    _ => Token::Done,
-                });
-            }
-            Token::RBrace | Token::RBracket | Token::RParen
-                if closers.last() == Some(&item.token) =>
-            {
-                closers.pop();
-            }
-            Token::Fi | Token::Done | Token::Esac
-                if closers.last() == Some(&item.token) && at_keyword_boundary(previous, next) =>
-            {
-                closers.pop();
-            }
-            Token::Semi | Token::And | Token::Or | Token::Pipe if closers.is_empty() => {
+            Token::Semi | Token::And | Token::Or | Token::Pipe if scopes.is_empty() => {
                 let (Some(previous), Some(next)) = (previous, next) else {
                     continue;
                 };
@@ -109,12 +87,125 @@ fn reflow(source: &str, tokens: &[Spanned<Token>]) -> String {
                 formatted.push_str(indentation);
                 copied_through = next.span.start;
             }
-            _ => {}
+            _ => update_scopes(&mut scopes, tokens, index),
         }
     }
 
     formatted.push_str(&source[copied_through..]);
     formatted
+}
+
+enum Scope {
+    Delimiter(Token),
+    Substitution,
+    Compound {
+        closer: Token,
+        body_start: Option<usize>,
+    },
+    Case {
+        awaiting_pattern: bool,
+    },
+}
+
+fn update_scopes(scopes: &mut Vec<Scope>, tokens: &[Spanned<Token>], index: usize) {
+    let token = &tokens[index].token;
+    let previous = index.checked_sub(1).and_then(|index| tokens.get(index));
+    let next = tokens.get(index + 1);
+    let previous_token = previous.map(|item| &item.token);
+    let follows_separator = matches!(previous_token, Some(Token::Semi | Token::Newline));
+
+    match token {
+        Token::LBrace => scopes.push(Scope::Delimiter(Token::RBrace)),
+        Token::LBracket => scopes.push(Scope::Delimiter(Token::RBracket)),
+        Token::LParen => scopes.push(Scope::Delimiter(Token::RParen)),
+        Token::CmdSubstStart => scopes.push(Scope::Substitution),
+        Token::If | Token::For | Token::While if at_keyword_boundary(previous, next) => {
+            scopes.push(Scope::Compound {
+                closer: if *token == Token::If {
+                    Token::Fi
+                } else {
+                    Token::Done
+                },
+                body_start: None,
+            });
+        }
+        Token::Case if at_keyword_boundary(previous, next) => {
+            scopes.push(Scope::Case {
+                awaiting_pattern: true,
+            });
+        }
+        Token::Then | Token::Else | Token::Do => {
+            if let Some(Scope::Compound { closer, body_start }) = scopes.last_mut()
+                && matches!(
+                    (&*closer, token),
+                    (Token::Fi, Token::Then | Token::Else) | (Token::Done, Token::Do)
+                )
+                && (follows_separator
+                    || follows_body_start(*body_start, index)
+                    || matches!(previous_token, Some(Token::RBracket | Token::ArithCond(_))))
+            {
+                *body_start = Some(index);
+            }
+        }
+        Token::Fi | Token::Done => {
+            // A bareword in a loop head or a command argument cannot close the body.
+            if let Some(Scope::Compound {
+                closer,
+                body_start: Some(body_start),
+            }) = scopes.last()
+                && closer == token
+                && (follows_separator
+                    || follows_body_start(Some(*body_start), index)
+                    || matches!(previous_token, Some(Token::RBrace)))
+                && next.is_none_or(|item| item.token != Token::Eq)
+            {
+                scopes.pop();
+            }
+        }
+        Token::RBrace | Token::RBracket if matches!(scopes.last(), Some(Scope::Delimiter(closer)) if closer == token) =>
+        {
+            scopes.pop();
+        }
+        Token::RParen => match scopes.last() {
+            Some(Scope::Substitution) => {
+                scopes.pop();
+            }
+            Some(Scope::Delimiter(Token::RParen)) => {
+                scopes.pop();
+                close_case_pattern(scopes);
+            }
+            _ => close_case_pattern(scopes),
+        },
+        Token::DoubleSemi => {
+            if let Some(Scope::Case { awaiting_pattern }) = scopes.last_mut() {
+                *awaiting_pattern = true;
+            }
+        }
+        Token::Esac
+            if matches!(
+                scopes.last(),
+                Some(Scope::Case {
+                    awaiting_pattern: true
+                })
+            ) && matches!(
+                previous_token,
+                Some(Token::In | Token::DoubleSemi | Token::Newline)
+            ) =>
+        {
+            scopes.pop();
+        }
+        _ => {}
+    }
+}
+
+fn follows_body_start(body_start: Option<usize>, index: usize) -> bool {
+    body_start.is_some_and(|start| start + 1 == index)
+}
+
+fn close_case_pattern(scopes: &mut [Scope]) {
+    if let Some(Scope::Case { awaiting_pattern }) = scopes.last_mut() {
+        *awaiting_pattern = false;
+    }
 }
 
 fn at_keyword_boundary(previous: Option<&Spanned<Token>>, next: Option<&Spanned<Token>>) -> bool {

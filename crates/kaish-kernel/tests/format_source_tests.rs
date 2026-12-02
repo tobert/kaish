@@ -30,6 +30,26 @@ use rstest::rstest;
     "if true; then echo a && echo b; fi; echo c || { echo d; echo e; }",
     "if true; then echo a && echo b; fi\necho c ||\n  { echo d; echo e; }"
 )]
+#[case::closing_keyword_in_loop_head(
+    "for x in done; do echo a; echo b; done; echo c",
+    "for x in done; do echo a; echo b; done\necho c"
+)]
+#[case::closing_keyword_in_case_subject(
+    "case esac in a|b) echo hi | cat;; esac; echo done",
+    "case esac in a|b) echo hi | cat;; esac\necho done"
+)]
+#[case::closing_keyword_in_case_body(
+    "case x in x) echo in esac && echo ok;; esac; echo done",
+    "case x in x) echo in esac && echo ok;; esac\necho done"
+)]
+#[case::closing_keyword_in_conditional_body(
+    "if true; then echo then fi && echo a; fi; echo b",
+    "if true; then echo then fi && echo a; fi\necho b"
+)]
+#[case::empty_loop(
+    "for x in do done; do done; echo b",
+    "for x in do done; do done\necho b"
+)]
 #[case::assignment_keyword(
     "echo if=demo && echo ok; x=done",
     "echo if=demo &&\n  echo ok\nx=done"
