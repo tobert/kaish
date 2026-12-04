@@ -144,6 +144,9 @@ fn keep_pair(pair: (Token, Span)) -> (Token, Span) {
     pair
 }
 
+/// Top-level statements with the grammar span of each.
+type SpannedStatements = Vec<(Stmt, Span)>;
+
 thread_local! {
     /// The whole combinator graph, built once per thread.
     ///
@@ -160,7 +163,7 @@ thread_local! {
         'static,
         'static,
         ParserInput,
-        Program,
+        SpannedStatements,
         extra::Err<Rich<'static, Token, Span>>,
     > = program_parser().boxed();
 }
@@ -1346,6 +1349,11 @@ fn quoted_cmd_subst_close(remainder: &str) -> Result<Span, String> {
 
 /// Parse kaish source code into a Program AST.
 pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
+    parse_source(source).map(|parsed| parsed.program)
+}
+
+/// Parse `source`, keeping each top-level statement's source range.
+pub(crate) fn parse_source(source: &str) -> Result<ParsedProgram, Vec<ParseError>> {
     // Tokenize with logos
     let (tokens, gaps) = lexer::tokenize_with_continuation_gaps(source)
         .map_err(|errors| errors.into_iter().map(ParseError::from).collect::<Vec<_>>())?;
@@ -1433,8 +1441,63 @@ pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
 
     let _gaps = ContinuationGapsGuard::install(gaps);
     let _src = SourceTextGuard::install(source);
-    parse_tokens(tokens, end_span, (0..0).into())
+    let extents = statement_extents(source, &tokens);
+    let (program, spans) = parse_tokens(tokens, end_span, (0..0).into())?;
+    let statement_spans = spans
+        .iter()
+        .map(|span| trim_statement_span(span.start..span.end, &extents))
+        .collect();
+    Ok(ParsedProgram { program, statement_spans })
 }
+
+/// A parsed program and the source range of each top-level statement.
+pub(crate) struct ParsedProgram {
+    pub(crate) program: Program,
+    /// One byte range per entry of `program.statements`. A range starts at
+    /// the statement's first token and ends after its last token or, when
+    /// the statement has a heredoc, after the heredoc's closing delimiter.
+    /// The `;` or newline that ends the statement is not included.
+    pub(crate) statement_spans: Vec<std::ops::Range<usize>>,
+}
+
+/// Where each token that can end a statement's text starts and ends. A
+/// heredoc token ends at its closing delimiter line, not at the delimiter
+/// word after `<<`.
+fn statement_extents(source: &str, tokens: &[(Token, Span)]) -> Vec<std::ops::Range<usize>> {
+    tokens
+        .iter()
+        .filter(|(token, _)| !matches!(token, Token::Newline | Token::Semi))
+        .map(|(token, span)| {
+            let end = match token {
+                Token::HereDoc(document) => {
+                    let body_end = document.body_start_offset + document.source_body.len();
+                    let closing_line = source.get(body_end..).unwrap_or("");
+                    let line = closing_line.find('\n').unwrap_or(closing_line.len());
+                    let line = closing_line[..line].strip_suffix('\r').map_or(line, str::len);
+                    body_end + line
+                }
+                _ => span.end,
+            };
+            span.start..end
+        })
+        .collect()
+}
+
+/// Shrink a statement's grammar span to its own text.
+fn trim_statement_span(
+    span: std::ops::Range<usize>,
+    extents: &[std::ops::Range<usize>],
+) -> std::ops::Range<usize> {
+    let mut inside = extents
+        .iter()
+        .filter(|extent| extent.start >= span.start && extent.start < span.end);
+    let Some(first) = inside.next() else {
+        return span.start..span.start;
+    };
+    let end = inside.fold(first.end, |end, extent| end.max(extent.end));
+    first.start..end
+}
+
 
 /// Parse an already-tokenized slice into a `Program`, running the same
 /// structural well-formedness checks [`parse`] runs on the top-level source.
@@ -1463,7 +1526,7 @@ fn parse_tokens(
     tokens: Vec<(Token, Span)>,
     end_span: Span,
     stdin_anchor: Span,
-) -> Result<Program, Vec<ParseError>> {
+) -> Result<(Program, Vec<Span>), Vec<ParseError>> {
     // Parse with the per-thread parser, built once (see `CACHED_PARSER`). A
     // nested `$(...)` body reaches this from inside a `try_map` closure that
     // is itself running as part of a `CACHED_PARSER.with(...)` call on the
@@ -1479,7 +1542,7 @@ fn parse_tokens(
     let input = Stream::from_iter(tokens.clone()).map(end_span, keep_pair as PairFn);
     let result = CACHED_PARSER.with(|parser| parser.parse(input));
 
-    let program = result.into_result().map_err(|errs| {
+    let statements = result.into_result().map_err(|errs| {
         // A malformed unquoted `$(...)` body can lose its own precise error
         // to chumsky's choice/alt bookkeeping (see `validate_cmd_subst_bodies`'s
         // doc comment) in favor of a generic one from an unrelated sibling
@@ -1552,6 +1615,8 @@ fn parse_tokens(
     // clean message for. A command with two stdin sources (`<`/`<<`/`<<<`)
     // would silently depend on redirect ordering at execution time, so reject
     // it here — at parse time, which (unlike validation) can never be skipped.
+    let (statements, spans): (Vec<Stmt>, Vec<Span>) = statements.into_iter().unzip();
+    let program = Program { statements };
     if first_ambiguous_stdin(&program.statements) {
         return Err(vec![ParseError {
             // Redirects carry no AST span; the message is the actionable
@@ -1564,7 +1629,7 @@ fn parse_tokens(
         }]);
     }
 
-    Ok(program)
+    Ok((program, spans))
 }
 
 /// Parse a single statement (useful for REPL).
@@ -1588,14 +1653,14 @@ pub fn parse_statement(source: &str) -> Result<Stmt, Vec<ParseError>> {
 
 /// Top-level program parser.
 fn program_parser<'tokens, 'src: 'tokens, I>(
-) -> impl Parser<'tokens, I, Program, extra::Err<Rich<'tokens, Token, Span>>>
+) -> impl Parser<'tokens, I, Vec<(Stmt, Span)>, extra::Err<Rich<'tokens, Token, Span>>>
 where
     I: ValueInput<'tokens, Token = Token, Span = Span>,
 {
     statement_parser()
+        .map_with(|statement, extra| (statement, extra.span()))
         .repeated()
         .collect::<Vec<_>>()
-        .map(|statements| Program { statements })
 }
 
 /// Convert a `break`/`continue` count to a level count, refusing anything
@@ -4759,7 +4824,7 @@ where
         .try_map(|(body_tokens, rparen_span), outer_span| {
             let end_span: Span = (rparen_span.start..rparen_span.start).into();
             parse_tokens(body_tokens, end_span, outer_span)
-                .map(|program| Expr::CommandSubst(program.statements))
+                .map(|(program, _)| Expr::CommandSubst(program.statements))
                 .map_err(|errs| {
                     let first = errs.into_iter().next().unwrap_or_else(|| ParseError {
                         span: outer_span,
