@@ -1349,11 +1349,17 @@ fn quoted_cmd_subst_close(remainder: &str) -> Result<Span, String> {
 
 /// Parse kaish source code into a Program AST.
 pub fn parse(source: &str) -> Result<Program, Vec<ParseError>> {
-    parse_source(source).map(|parsed| parsed.program)
+    parse_with(source, false).map(|parsed| parsed.program)
 }
 
 /// Parse `source`, keeping each top-level statement's source range.
 pub(crate) fn parse_source(source: &str) -> Result<ParsedProgram, Vec<ParseError>> {
+    parse_with(source, true)
+}
+
+/// Parse `source`. Statement ranges are computed only when asked for, so
+/// [`parse`], which runs on every execution, does not pay for them.
+fn parse_with(source: &str, with_spans: bool) -> Result<ParsedProgram, Vec<ParseError>> {
     // Tokenize with logos
     let (tokens, gaps) = lexer::tokenize_with_continuation_gaps(source)
         .map_err(|errors| errors.into_iter().map(ParseError::from).collect::<Vec<_>>())?;
@@ -1441,12 +1447,15 @@ pub(crate) fn parse_source(source: &str) -> Result<ParsedProgram, Vec<ParseError
 
     let _gaps = ContinuationGapsGuard::install(gaps);
     let _src = SourceTextGuard::install(source);
-    let extents = statement_extents(source, &tokens);
+    let extents = with_spans.then(|| statement_extents(source, &tokens));
     let (program, spans) = parse_tokens(tokens, end_span, (0..0).into())?;
-    let statement_spans = spans
-        .iter()
-        .map(|span| trim_statement_span(span.start..span.end, &extents))
-        .collect();
+    let statement_spans = match extents {
+        Some(extents) => spans
+            .iter()
+            .map(|span| trim_statement_span(span.start..span.end, &extents))
+            .collect(),
+        None => Vec::new(),
+    };
     Ok(ParsedProgram { program, statement_spans })
 }
 
@@ -1456,7 +1465,8 @@ pub(crate) struct ParsedProgram {
     /// One byte range per entry of `program.statements`. A range starts at
     /// the statement's first token and ends after its last token or, when
     /// the statement has a heredoc, after the heredoc's closing delimiter.
-    /// The `;` or newline that ends the statement is not included.
+    /// The `;` or newline that ends the statement is not included. Empty
+    /// when the caller did not ask for ranges.
     pub(crate) statement_spans: Vec<std::ops::Range<usize>>,
 }
 
@@ -1471,7 +1481,9 @@ fn statement_extents(source: &str, tokens: &[(Token, Span)]) -> Vec<std::ops::Ra
             let end = match token {
                 Token::HereDoc(document) => {
                     let body_end = document.body_start_offset + document.source_body.len();
-                    let closing_line = source.get(body_end..).unwrap_or("");
+                    // The lexer measured `source_body` from this source, so
+                    // `body_end` is in range and on a character boundary.
+                    let closing_line = &source[body_end..];
                     let line = closing_line.find('\n').unwrap_or(closing_line.len());
                     let line = closing_line[..line].strip_suffix('\r').map_or(line, str::len);
                     body_end + line
@@ -1483,21 +1495,21 @@ fn statement_extents(source: &str, tokens: &[(Token, Span)]) -> Vec<std::ops::Ra
         .collect()
 }
 
-/// Shrink a statement's grammar span to its own text.
+/// Shrink a statement's grammar span to its own text. `extents` is in
+/// source order, so the statement's tokens are found by binary search.
 fn trim_statement_span(
     span: std::ops::Range<usize>,
     extents: &[std::ops::Range<usize>],
 ) -> std::ops::Range<usize> {
-    let mut inside = extents
-        .iter()
-        .filter(|extent| extent.start >= span.start && extent.start < span.end);
-    let Some(first) = inside.next() else {
+    let first = extents.partition_point(|extent| extent.start < span.start);
+    let last = extents.partition_point(|extent| extent.start < span.end);
+    let inside = &extents[first..last];
+    let Some(head) = inside.first() else {
         return span.start..span.start;
     };
-    let end = inside.fold(first.end, |end, extent| end.max(extent.end));
-    first.start..end
+    let end = inside.iter().fold(head.end, |end, extent| end.max(extent.end));
+    head.start..end
 }
-
 
 /// Parse an already-tokenized slice into a `Program`, running the same
 /// structural well-formedness checks [`parse`] runs on the top-level source.
