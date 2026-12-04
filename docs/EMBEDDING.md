@@ -1321,11 +1321,16 @@ the kernel supplies only the classification.
 ### Formatting command source
 
 Use `kaish_kernel::format_source` to lay out a command for review and copying.
-It takes the original source and returns plain kaish source or parse diagnostics.
+It takes the original source and layout options, and returns a `Formatted`
+value or parse diagnostics. It is meant for display code: use
+[`plan_program`](#command-analysis-plan_program) to decide what a command does.
 
 ```rust
+use kaish_kernel::{FormatOptions, format_source};
+
 let source = "test -f notes.md && wc -l notes.md || echo missing; echo done";
-let formatted = kaish_kernel::format_source(source)?;
+let formatted = format_source(source, &FormatOptions::default())?;
+println!("{}", formatted.source);
 ```
 
 ```sh
@@ -1338,9 +1343,20 @@ echo done
 The formatter breaks separators between commands on the same line in outer
 command lists. It preserves comments, quoted text, and nested constructs.
 When the source includes a heredoc, formatting starts after the last heredoc
-so the body keeps its original byte offset. The formatter checks the parsed
-program and returns the input when it cannot verify a rewrite. Formatting
-requires no kernel or execution.
+so the body keeps its original byte offset. Formatting requires no kernel or
+execution.
+
+`FormatOptions` controls the layout:
+
+- `max_width: Some(n)` reflows only source lines longer than `n` characters
+  and leaves shorter lines as written. The default, `None`, reflows every line.
+- `indent` sets the spaces before an operand that follows `&&`, `||`, or `|`.
+  The default is 2.
+
+`Formatted::outcome` reports what happened. `Unchanged` means the source
+needed no change, and `Reflowed` means the result parses to the same program
+as the input. `Unverified` means a rewrite did not parse to the same program,
+so the input is returned as written; it points to a formatter bug.
 
 ### Command analysis: `plan_program`
 
