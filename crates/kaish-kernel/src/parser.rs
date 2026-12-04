@@ -1611,6 +1611,17 @@ fn loop_count_levels(keyword: &str, raw: &str, n: i64) -> Result<usize, String> 
     })
 }
 
+fn continued_operator<'tokens, I>(
+    operator: Token,
+) -> impl Parser<'tokens, I, (), extra::Err<Rich<'tokens, Token, Span>>> + Clone
+where
+    I: ValueInput<'tokens, Token = Token, Span = Span>,
+{
+    just(operator)
+        .then_ignore(just(Token::Newline).repeated())
+        .ignored()
+}
+
 /// Statement parser - dispatches based on leading token.
 /// Supports statement-level chaining with && and ||.
 fn statement_parser<'tokens, I>(
@@ -1849,7 +1860,6 @@ where
 
         // Base statement (without chaining)
         let base_statement = choice((
-            just(Token::Newline).to(Stmt::Empty),
             set_command,
             env_scoped,
             assignment_parser().map(Stmt::Assignment),
@@ -1869,8 +1879,8 @@ where
             .clone()
             .foldl(
                 choice((
-                    just(Token::And).to(true), // true = &&
-                    just(Token::Or).to(false), // false = ||
+                    continued_operator(Token::And).to(true), // true = &&
+                    continued_operator(Token::Or).to(false), // false = ||
                 ))
                 .then(base_statement)
                 .repeated(),
@@ -1888,6 +1898,7 @@ where
                     }
                 },
             )
+            .or(just(Token::Newline).to(Stmt::Empty))
             .then_ignore(terminator)
     })
 }
@@ -2415,7 +2426,7 @@ where
     S: Parser<'tokens, I, PipelineStage, extra::Err<Rich<'tokens, Token, Span>>> + Clone + 'tokens,
 {
     stage
-        .separated_by(just(Token::Pipe))
+        .separated_by(continued_operator(Token::Pipe))
         .at_least(1)
         .collect::<Vec<_>>()
         .then(just(Token::Amp).or_not())
@@ -3619,7 +3630,7 @@ where
 
     // AND level: unary && unary && ...
     let and_expr = unary.clone().foldl(
-        just(Token::And).ignore_then(unary).repeated(),
+        continued_operator(Token::And).ignore_then(unary).repeated(),
         |left, right| TestExpr::And {
             left: Box::new(left),
             right: Box::new(right),
@@ -3628,7 +3639,7 @@ where
 
     // OR level: and_expr || and_expr || ...
     let compound_test = and_expr.clone().foldl(
-        just(Token::Or).ignore_then(and_expr).repeated(),
+        continued_operator(Token::Or).ignore_then(and_expr).repeated(),
         |left, right| TestExpr::Or {
             left: Box::new(left),
             right: Box::new(right),
@@ -3752,7 +3763,7 @@ where
     // && has higher precedence than ||
     // First chain with && (higher precedence)
     let and_expr = base.clone().foldl(
-        just(Token::And).ignore_then(base).repeated(),
+        continued_operator(Token::And).ignore_then(base).repeated(),
         |left, right| Expr::BinaryOp {
             left: Box::new(left),
             op: BinaryOp::And,
@@ -3764,7 +3775,7 @@ where
     and_expr
         .clone()
         .foldl(
-            just(Token::Or).ignore_then(and_expr).repeated(),
+            continued_operator(Token::Or).ignore_then(and_expr).repeated(),
             |left, right| Expr::BinaryOp {
                 left: Box::new(left),
                 op: BinaryOp::Or,

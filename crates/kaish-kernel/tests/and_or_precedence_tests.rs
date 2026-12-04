@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use kaish_kernel::{Kernel, KernelConfig};
+use rstest::rstest;
 
 async fn out(script: &str) -> String {
     let kernel = Kernel::new(KernelConfig::repl()).expect("kernel");
@@ -43,4 +44,16 @@ async fn or_recovers_then_and_runs() {
 async fn cmdsubst_or_then_and_left_assoc() {
     // ((true || echo A) && echo B) -> the cmdsubst prints B
     assert_eq!(out("echo $(true || echo A && echo B)").await, "B");
+}
+
+#[rstest]
+#[case("false &&\n  echo skipped\necho next", "next")]
+#[case("true ||\n  # skip the fallback\n  echo skipped &&\n  echo next", "next")]
+#[case("false &&\n  echo skipped ||\n  echo fallback", "fallback")]
+#[case("cat <<EOF |\nhello\nEOF\n  wc -c", "6")]
+#[case("cat <<EOF &&\nhello\nEOF\n  echo after", "hello\nafter")]
+#[case("cat <<EOF ||\nhello\nEOF\n  echo skipped", "hello")]
+#[tokio::test]
+async fn multiline_operators_execute_as_one_chain(#[case] source: &str, #[case] expected: &str) {
+    assert_eq!(out(source).await, expected);
 }

@@ -15,6 +15,8 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use kaish_kernel::lexer::{LexerError, Token, tokenize};
+use kaish_kernel::parser::parse;
 use rustyline::completion::{Completer, FilenameCompleter, Pair};
 use rustyline::error::ReadlineError;
 use rustyline::highlight::Highlighter;
@@ -115,7 +117,7 @@ fn parse_w3c_baggage(raw: &str) -> std::collections::BTreeMap<String, String> {
 /// the diagnostic leads instead of being buried under the execution-error
 /// wrapper the kernel adds for every kind of failure alike.
 pub fn format_parse_error(source: &str) -> Option<String> {
-    kaish_kernel::parser::parse(source).err().map(|errors| {
+    parse(source).err().map(|errors| {
         errors
             .iter()
             .map(|e| e.format(source))
@@ -162,7 +164,7 @@ impl KaishHelper {
     /// Determine if the input is incomplete (needs more lines).
     ///
     /// Uses a heuristic approach: count keyword depth (if/for/while increment,
-    /// fi/done/esac decrement), check for unclosed quotes, and trailing backslash.
+    /// fi/done/esac decrement), check for unclosed quotes, and look for continuations.
     fn is_incomplete(&self, input: &str) -> bool {
         // Trailing backslash = line continuation
         if input.trim_end().ends_with('\\') {
@@ -214,20 +216,20 @@ impl KaishHelper {
             return true;
         }
 
-        // Heredoc continuation: ask the lexer whether any heredoc started
-        // without seeing its closing delimiter line. Single source of truth
-        // with the parser — no parallel hand-rolled heredoc scanner.
-        // Other lexer errors (invalid token, etc.) aren't continuation
-        // signals; let the kernel surface them on submit.
-        if let Err(errs) = kaish_kernel::lexer::tokenize(input)
-            && errs
+        match tokenize(input) {
+            Ok(tokens) => match tokens.iter().rev().find(|item| item.token != Token::Newline) {
+                Some(item) if matches!(item.token, Token::And | Token::Or | Token::Pipe) => {
+                    // Check whether a command or test operand can finish this input.
+                    parse(&format!("{input}\ntrue")).is_ok()
+                        || (matches!(item.token, Token::And | Token::Or)
+                            && parse(&format!("{input}\n-n x ]]")).is_ok())
+                }
+                _ => false,
+            },
+            Err(errors) => errors
                 .iter()
-                .any(|e| matches!(e.token, kaish_kernel::lexer::LexerError::UnterminatedHeredoc { .. }))
-        {
-            return true;
+                .any(|error| matches!(error.token, LexerError::UnterminatedHeredoc { .. })),
         }
-
-        false
     }
 }
 
@@ -958,6 +960,10 @@ mod tests {
             "while true; do",
             "echo \"unclosed",
             "echo 'unclosed",
+            "false &&",
+            "true ||\n# continue the chain",
+            "echo hello |",
+            "[[ x == x &&",
         ] {
             assert!(
                 helper.is_incomplete(fragment),
@@ -965,6 +971,10 @@ mod tests {
             );
         }
         assert!(!helper.is_incomplete("echo done"));
+        assert!(!helper.is_incomplete("echo '&&'"));
+        assert!(!helper.is_incomplete("echo hello |\n wc -c"));
+        assert!(!helper.is_incomplete("[[ a |"));
+        assert!(!helper.is_incomplete("||"));
     }
 
     /// An unterminated `$(` is NOT held for continuation — the heuristic
