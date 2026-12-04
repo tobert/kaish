@@ -10,6 +10,10 @@ breaking entries are marked **BREAKING**.
 
 ## [Unreleased]
 
+### Added
+
+- **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
+
 ### Fixed
 
 - **Newlines after `&&`, `||`, and `|` continue the command.** Blank lines and comments can precede the next operand. A missing operand raises a parse error, and the interactive shell waits for continued input.

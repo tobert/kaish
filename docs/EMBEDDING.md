@@ -1318,6 +1318,30 @@ escape as internal (`/v/bin/cat` and `.kai`/backend tools over-report as
 `External`). The consent UX and the block-the-script loop are embedder policy —
 the kernel supplies only the classification.
 
+### Formatting command source
+
+Use `kaish_kernel::format_source` to lay out a command for review and copying.
+It takes the original source and returns plain kaish source or parse diagnostics.
+
+```rust
+let source = "test -f notes.md && wc -l notes.md || echo missing; echo done";
+let formatted = kaish_kernel::format_source(source)?;
+```
+
+```sh
+test -f notes.md &&
+  wc -l notes.md ||
+  echo missing
+echo done
+```
+
+The formatter breaks separators between commands on the same line in outer
+command lists. It preserves comments, quoted text, and nested constructs.
+When the source includes a heredoc, formatting starts after the last heredoc
+so the body keeps its original byte offset. The formatter checks the parsed
+program and returns the input when it cannot verify a rewrite. Formatting
+requires no kernel or execution.
+
 ### Command analysis: `plan_program`
 
 `plan_program(source)` returns one `PlannedStatement` per statement of
