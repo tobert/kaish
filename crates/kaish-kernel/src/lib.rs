@@ -116,6 +116,6 @@ pub use tools::{ExecContext, Tool, ToolEffect, ToolRegistry};
 pub use ast::plan::{
     plan_program, PlannedStatement, KAISH_BUILD_DATE, KAISH_GIT_HASH, KAISH_VERSION,
 };
-pub use format_source::format_source;
+pub use format_source::{FormatOptions, FormatOutcome, Formatted, format_source};
 pub use fragment::{expand_fragment, FragmentError};
 pub use kaish_types::plan::{Expansion, FragmentAddr, Hole, PlannedHeredoc};

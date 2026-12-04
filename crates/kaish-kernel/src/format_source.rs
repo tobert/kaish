@@ -3,6 +3,53 @@
 use crate::lexer::{self, Spanned, Token};
 use crate::parser::{ParseError, parse};
 
+/// Layout choices for [`format_source`].
+///
+/// Build one with `FormatOptions::default()` and set the fields you need;
+/// new fields arrive with defaults that keep earlier output unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FormatOptions {
+    /// Reflow only source lines longer than this many characters, and leave
+    /// shorter lines as written. `None` reflows every line. Default: `None`.
+    pub max_width: Option<usize>,
+    /// Spaces before an operand that follows `&&`, `||`, or `|` on a new
+    /// line. Default: 2.
+    pub indent: usize,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            max_width: None,
+            indent: 2,
+        }
+    }
+}
+
+/// What [`format_source`] did with its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FormatOutcome {
+    /// Nothing needed to change; the source is returned as written.
+    Unchanged,
+    /// The source was reflowed, and the result parses to the same program.
+    Reflowed,
+    /// A rewrite was found but did not parse to the same program, so the
+    /// source is returned as written. Report it to the kaish maintainers.
+    Unverified,
+}
+
+/// Formatted source and how it was produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Formatted {
+    /// The text to display or copy.
+    pub source: String,
+    /// Whether `source` was reflowed or returned as written.
+    pub outcome: FormatOutcome,
+}
+
 /// Reflow the outer command list into copyable kaish source.
 ///
 /// Breaks same-line statement separators and indents the operands that follow
@@ -10,35 +57,46 @@ use crate::parser::{ParseError, parse};
 /// compound commands, substitutions, and literals. The entire prefix through
 /// the last heredoc is preserved so its body and source offsets stay intact.
 ///
-/// Returns parse errors for invalid input. If a proposed rewrite would fail to
-/// parse or change the parsed program, returns the original source.
+/// Returns parse errors for invalid input. A rewrite that would fail to parse
+/// or change the parsed program is discarded, and the result's
+/// [`FormatOutcome::Unverified`] says so.
 ///
 /// ```
+/// use kaish_kernel::{FormatOptions, FormatOutcome, format_source};
+///
 /// let source = "test -f notes.md && wc -l notes.md || echo missing; echo done";
-/// let formatted = kaish_kernel::format_source(source).expect("valid kaish source");
+/// let formatted = format_source(source, &FormatOptions::default()).expect("valid kaish source");
+/// assert_eq!(formatted.outcome, FormatOutcome::Reflowed);
 /// assert_eq!(
-///     formatted,
+///     formatted.source,
 ///     "test -f notes.md &&\n  wc -l notes.md ||\n  echo missing\necho done"
 /// );
 /// ```
-pub fn format_source(source: &str) -> Result<String, Vec<ParseError>> {
+pub fn format_source(source: &str, options: &FormatOptions) -> Result<Formatted, Vec<ParseError>> {
     let original = parse(source)?;
     let tokens = lexer::tokenize(source)
         .map_err(|errors| errors.into_iter().map(ParseError::from).collect::<Vec<_>>())?;
-    let formatted = reflow(source, &tokens);
+    let candidate = reflow(source, &tokens, options);
 
-    if formatted == source {
-        return Ok(formatted);
+    let unchanged = |outcome| Formatted {
+        source: source.to_owned(),
+        outcome,
+    };
+    if candidate == source {
+        return Ok(unchanged(FormatOutcome::Unchanged));
     }
     // A candidate may put a separator in a different grammar context. Keep
     // the verified input if the parser rejects the candidate or its AST differs.
-    match parse(&formatted) {
-        Ok(program) if program == original => Ok(formatted),
-        Ok(_) | Err(_) => Ok(source.to_owned()),
+    match parse(&candidate) {
+        Ok(program) if program == original => Ok(Formatted {
+            source: candidate,
+            outcome: FormatOutcome::Reflowed,
+        }),
+        Ok(_) | Err(_) => Ok(unchanged(FormatOutcome::Unverified)),
     }
 }
 
-fn reflow(source: &str, tokens: &[Spanned<Token>]) -> String {
+fn reflow(source: &str, tokens: &[Spanned<Token>], options: &FormatOptions) -> String {
     let preserve_through = tokens
         .iter()
         .filter_map(|item| match &item.token {
@@ -71,20 +129,23 @@ fn reflow(source: &str, tokens: &[Spanned<Token>]) -> String {
                     || is_separator(&next.token)
                     || !horizontal_space(source.get(previous.span.end..item.span.start))
                     || !horizontal_space(source.get(item.span.end..next.span.start))
+                    || options
+                        .max_width
+                        .is_some_and(|width| line_width(source, item.span.start) <= width)
                 {
                     continue;
                 }
 
                 formatted.push_str(&source[copied_through..previous.span.end]);
                 let indentation = if item.token == Token::Semi {
-                    ""
+                    0
                 } else {
                     formatted.push(' ');
                     formatted.push_str(&source[item.span.clone()]);
-                    "  "
+                    options.indent
                 };
                 formatted.push_str(line_break);
-                formatted.push_str(indentation);
+                formatted.extend(std::iter::repeat_n(' ', indentation));
                 copied_through = next.span.start;
             }
             _ => update_scopes(&mut scopes, tokens, index),
@@ -233,4 +294,12 @@ fn is_separator(token: &Token) -> bool {
 
 fn horizontal_space(gap: Option<&str>) -> bool {
     gap.is_some_and(|text| text.bytes().all(|byte| matches!(byte, b' ' | b'\t')))
+}
+
+/// Characters on the source line that holds byte `offset`, excluding the
+/// line break.
+fn line_width(source: &str, offset: usize) -> usize {
+    let start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    let end = source[offset..].find('\n').map_or(source.len(), |index| offset + index);
+    source[start..end].trim_end_matches('\r').chars().count()
 }
