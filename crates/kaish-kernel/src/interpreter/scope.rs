@@ -520,9 +520,24 @@ impl Scope {
 
     /// Set the kaish session identifier ($$). Called by the Kernel during
     /// construction to thread the assigned counter value into the scope.
-    /// Also used by `kaish-clear` to preserve $$ across a session reset.
     pub fn set_pid(&mut self, pid: u64) {
         self.pid = pid;
+    }
+
+    /// Forget the session's variables and options, for `kaish-clear`.
+    ///
+    /// The frames are emptied, not dropped: whoever pushed one (a loop, a
+    /// per-call overlay) still pops it. The errexit hold is kept for the same
+    /// reason. `$$` and the trash settings are not session variables.
+    pub fn reset_session(&mut self) {
+        *self = Self {
+            frames: Arc::new(vec![HashMap::new(); self.frames.len()]),
+            errexit_suppressed: self.errexit_suppressed,
+            pid: self.pid,
+            trash_enabled: self.trash_enabled,
+            trash_max_size: self.trash_max_size,
+            ..Self::new()
+        };
     }
 
     /// Push a new scope frame (for entering a loop, tool call, etc.)

@@ -16,6 +16,7 @@ breaking entries are marked **BREAKING**.
 
 ### Fixed
 
+- **`kaish-clear` no longer panics inside a loop or under a per-call variable overlay.** It replaced the scope with a one-frame scope, and the frame's owner then popped the root.
 - **Newlines after `&&`, `||`, and `|` continue the command.** Blank lines and comments can precede the next operand. A missing operand raises a parse error, and the interactive shell waits for continued input.
 
 ## [0.20.0] - 2026-12-01
