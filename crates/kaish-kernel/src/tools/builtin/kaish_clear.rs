@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 
-use crate::interpreter::{ExecResult, OutputData, Scope};
+use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
 /// kaish-clear: reset session state (variables, cwd).
@@ -53,21 +53,10 @@ impl Tool for KaishClear {
         };
         parsed.global.apply(ctx);
 
-        // Preserve $$ across the reset — the kernel hasn't restarted, just
-        // the variables/cwd were cleared. A user comparing $$ before and
-        // after kaish-clear would expect the same identifier.
-        //
-        // The trash settings come with it for the same reason: this builtin
-        // clears *variables and cwd*, and `set -o trash` is neither. A blank
-        // `Scope::new()` defaults trash off, so clearing the session would
-        // otherwise be a script-reachable way to disarm the recovery net.
-        let pid = ctx.scope.pid();
-        let trash_enabled = ctx.scope.trash_enabled();
-        let trash_max_size = ctx.scope.trash_max_size();
-        ctx.scope = Scope::new();
-        ctx.scope.set_pid(pid);
-        ctx.scope.set_trash_enabled(trash_enabled);
-        ctx.scope.set_trash_max_size(trash_max_size);
+        // This clears variables and cwd. `$$` stays, as the kernel has not
+        // restarted, and so do the trash settings: clearing them would be a
+        // script-reachable way to disarm the recovery net.
+        ctx.scope.reset_session();
         ctx.cwd = std::path::PathBuf::from("/");
         ExecResult::with_output(OutputData::text("Session reset (variables cleared)\n"))
     }

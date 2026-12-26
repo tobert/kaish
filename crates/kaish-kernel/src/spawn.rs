@@ -1,24 +1,24 @@
 //! One spawn discipline for every external child the kernel runs.
 //!
-//! [`spawn_process`] owns everything that happens between "the executable and
+//! `spawn_process` owns everything that happens between "the executable and
 //! argv are decided" and "the child's exit code is an [`ExecResult`]":
 //! hermetic environment, stdin policy with no pre-spawn draining, captured or
 //! inherited stdout/stderr, process group plus `kill_on_drop` plus the
 //! parent-death signal, [`ChildLaunchPolicy`] (optional Linux cgroup v2
 //! placement, Unix nice value, and launch concurrency limit),
-//! [`wait_or_kill`](crate::kernel::wait_or_kill) against
-//! the context's cancel token, background-job pgid registration and stream
-//! tees, the fixed-ring overflow signal, and the 126/127 error classes.
+//! `wait_or_kill` against the context's cancel token, background-job pgid
+//! registration and stream tees, the fixed-ring overflow signal, and the
+//! 126/127 error classes.
 //!
 //! Resolution — PATH lookup, relative-path checks, the virtual-cwd refusal —
 //! stays with the caller: an external command resolves a bare name against
 //! `$PATH`, and a wrapped command has its executable pinned at registration.
 //! Those are different questions with different errors.
 //!
-//! # Why the caller passes a [`SpawnContext`] and not `&ExecContext`
+//! # Why the caller passes a `SpawnContext` and not `&ExecContext`
 //!
 //! Everything the spawn reads out of an [`ExecContext`] is cheap to clone, and
-//! [`SpawnContext::from_exec_context`] is the one line a tool holding
+//! `SpawnContext::from_exec_context` is the one line a tool holding
 //! `&mut ExecContext` writes to get it. Borrowing the context instead would
 //! make `Kernel::try_execute_external` hold its `RwLock<ExecContext>` guard for
 //! the whole life of the child — `kernel.cwd().await` would block for as long
@@ -72,6 +72,9 @@ pub struct ChildLaunchPolicy {
 }
 
 /// Acquire a child-launch concurrency permit without waiting.
+// The error is the result the caller returns as is, so boxing it would only
+// add a deref at each call site.
+#[allow(clippy::result_large_err)]
 #[cfg(feature = "subprocess")]
 pub(crate) fn try_acquire_launch_permit(
     policy: &ChildLaunchPolicy,
