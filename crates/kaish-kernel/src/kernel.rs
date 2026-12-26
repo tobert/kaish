@@ -380,6 +380,24 @@ pub struct KernelConfig {
     ///
     /// Set through [`Self::with_kill_children_on_parent_death`].
     pub kill_children_on_parent_death: bool,
+
+    /// Whether the `exec` builtin may replace the current process in place
+    /// (POSIX `exec`).
+    ///
+    /// Defaults to `true` so standalone `kaish` keeps POSIX `exec` semantics.
+    /// Embedders hosting multiple kernels or services inside one process set
+    /// this to `false` so `exec` fails loudly with exit code 126 instead of
+    /// replacing the host process image.
+    ///
+    /// Set through [`Self::with_allow_in_place_exec`].
+    pub allow_in_place_exec: bool,
+
+    /// Embedder-supplied process launch policy applied to every external child
+    /// spawned by this kernel (optional Linux cgroup v2 `cgroup.procs` fd,
+    /// Unix `nice` value, and concurrency semaphore).
+    ///
+    /// Set through [`Self::with_child_launch_policy`].
+    pub child_launch_policy: crate::spawn::ChildLaunchPolicy,
 }
 
 /// Get the default sandbox root ($HOME).
@@ -414,6 +432,8 @@ impl Default for KernelConfig {
                 overlay: false,
                 job_manager: None,
                 kill_children_on_parent_death: false,
+                allow_in_place_exec: true,
+                child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
             }
         }
         #[cfg(not(feature = "localfs"))]
@@ -437,6 +457,8 @@ impl Default for KernelConfig {
                 overlay: false,
                 job_manager: None,
                 kill_children_on_parent_death: false,
+                allow_in_place_exec: true,
+                child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
             }
         }
     }
@@ -466,6 +488,8 @@ impl KernelConfig {
             overlay: false,
             job_manager: None,
             kill_children_on_parent_death: false,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -498,6 +522,8 @@ impl KernelConfig {
             overlay: false,
             job_manager: None,
             kill_children_on_parent_death: false,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -538,6 +564,8 @@ impl KernelConfig {
             overlay: false,
             job_manager: None,
             kill_children_on_parent_death: false,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -578,6 +606,8 @@ impl KernelConfig {
             // after its process is hard-killed; see the field doc for why this is
             // not the default everywhere.
             kill_children_on_parent_death: true,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -609,6 +639,8 @@ impl KernelConfig {
             job_manager: None,
             // Same reasoning as `agent()`.
             kill_children_on_parent_death: true,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -636,6 +668,8 @@ impl KernelConfig {
             overlay: false,
             job_manager: None,
             kill_children_on_parent_death: false,
+            allow_in_place_exec: true,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
         }
     }
 
@@ -759,6 +793,23 @@ impl KernelConfig {
     /// gap).
     pub fn with_kill_children_on_parent_death(mut self, on: bool) -> Self {
         self.kill_children_on_parent_death = on;
+        self
+    }
+
+    /// Set whether the `exec` builtin may replace the current process in place.
+    ///
+    /// Defaults to `true` for standalone `kaish`. Embedded hosts should pass
+    /// `false` so `exec` refuses with exit code 126 instead of replacing the
+    /// host process.
+    pub fn with_allow_in_place_exec(mut self, allow: bool) -> Self {
+        self.allow_in_place_exec = allow;
+        self
+    }
+
+    /// Attach a [`ChildLaunchPolicy`](crate::ChildLaunchPolicy) applied to
+    /// every external child process spawned by this kernel.
+    pub fn with_child_launch_policy(mut self, policy: crate::spawn::ChildLaunchPolicy) -> Self {
+        self.child_launch_policy = policy;
         self
     }
 
@@ -1278,7 +1329,7 @@ impl Kernel {
         let no_host_side_channel =
             no_host_filesystem || matches!(config.vfs_mode, VfsMountMode::NoLocal);
 
-        let KernelConfig { name, cwd, skip_validation, interactive, ignore_config, mut output_limit, allow_unwrapped_commands, trash_enabled, errexit_enabled, initial_vars, request_timeout, kill_grace, kill_children_on_parent_death, line_hasher, .. } = config;
+        let KernelConfig { name, cwd, skip_validation, interactive, ignore_config, mut output_limit, allow_unwrapped_commands, trash_enabled, errexit_enabled, initial_vars, request_timeout, kill_grace, kill_children_on_parent_death, allow_in_place_exec, child_launch_policy, line_hasher, .. } = config;
 
         if no_host_side_channel {
             output_limit.set_spill_mode(crate::output_limit::SpillMode::Memory);
@@ -1304,6 +1355,8 @@ impl Kernel {
         let initial_cwd = cwd.clone();
         exec_ctx.set_cwd(cwd);
         exec_ctx.kill_children_on_parent_death = kill_children_on_parent_death;
+        exec_ctx.allow_in_place_exec = allow_in_place_exec;
+        exec_ctx.child_launch_policy = child_launch_policy;
         exec_ctx.kill_grace = kill_grace;
         exec_ctx.set_job_manager(jobs.clone());
         exec_ctx.set_tool_schemas(tools.schemas());
@@ -3967,6 +4020,8 @@ impl Kernel {
             interactive: self.interactive,
             // The kernel-wide setting; a snapshot inherits it like `interactive`.
             kill_children_on_parent_death: ec.kill_children_on_parent_death,
+            child_launch_policy: ec.child_launch_policy.clone(),
+            allow_in_place_exec: ec.allow_in_place_exec,
             kill_grace: ec.kill_grace,
             background_job: ec.background_job,
             background_stream_output: ec.background_stream_output,

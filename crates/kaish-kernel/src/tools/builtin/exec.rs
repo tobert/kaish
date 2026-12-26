@@ -98,6 +98,15 @@ impl Tool for Exec {
             return external_commands_unavailable_error("exec", ExternalCommandsUnavailable::ConfiguredOff);
         }
 
+        if !ctx.allow_in_place_exec {
+            // Refuse BEFORE resolving or calling `cmd.exec()`: in-place process
+            // replacement would overwrite the embedder's entire process image.
+            return ExecResult::failure(
+                126,
+                "exec: in-place exec is disabled in embedded mode",
+            );
+        }
+
         // First positional is the command, rest are argv. A binary command
         // name goes loud rather than `get_string`'s silent `None` (which would
         // misreport it as "exec: missing command"); exec's argv loop below is
