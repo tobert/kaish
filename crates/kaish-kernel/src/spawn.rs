@@ -72,6 +72,9 @@ pub struct ChildLaunchPolicy {
 }
 
 /// Acquire a child-launch concurrency permit without waiting.
+// The error is the result the caller returns as is, so boxing it would only
+// add a deref at each call site.
+#[allow(clippy::result_large_err)]
 #[cfg(feature = "subprocess")]
 pub(crate) fn try_acquire_launch_permit(
     policy: &ChildLaunchPolicy,
