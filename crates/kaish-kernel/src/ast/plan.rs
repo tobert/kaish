@@ -82,6 +82,14 @@ pub struct PlannedStatement {
     /// gaps: `plans[i].index == i`, always. Indexing the list by this number
     /// reads the statement it names.
     pub index: usize,
+    /// The statement's byte range in the source passed to [`plan_program`].
+    /// It runs from the first token through the last token, or through the
+    /// closing delimiter line of a heredoc, and excludes the `;` or newline
+    /// that ends the statement. `&source[span.clone()]` is the text as the
+    /// author wrote it, where [`Plan::rendered`] is rebuilt from the parse.
+    /// Heredoc bodies follow their introducer line, so when two statements
+    /// share that line, the earlier range reaches past the later one's start.
+    pub span: std::ops::Range<usize>,
     /// What the statement was asked to run.
     pub plan: Plan,
 }
@@ -109,18 +117,21 @@ pub struct PlannedStatement {
 pub fn plan_program(
     source: &str,
 ) -> Result<Vec<PlannedStatement>, Vec<crate::parser::ParseError>> {
-    let program = crate::parser::parse(source)?;
-    Ok(program
+    let parsed = crate::parser::parse_source(source)?;
+    Ok(parsed
+        .program
         .statements
         .iter()
+        .zip(parsed.statement_spans)
         // An empty statement runs nothing and plans nothing. Dropping it
         // BEFORE numbering is what keeps `index` equal to the position in the
         // returned list: numbering first left a gap whenever the source opened
         // with a comment or a blank line, which is most scripts.
-        .filter(|stmt| !matches!(stmt, Stmt::Empty))
+        .filter(|(stmt, _)| !matches!(stmt, Stmt::Empty))
         .enumerate()
-        .map(|(index, stmt)| PlannedStatement {
+        .map(|(index, (stmt, span))| PlannedStatement {
             index,
+            span,
             plan: plan_statement(stmt).plan,
         })
         .collect())

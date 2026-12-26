@@ -1345,11 +1345,17 @@ requires no kernel or execution.
 ### Command analysis: `plan_program`
 
 `plan_program(source)` returns one `PlannedStatement` per statement of
-`source` — its position (`index`) and its `Plan`: the statement rendered back
+`source` — its position (`index`), its byte range in `source` (`span`), and
+its `Plan`: the statement rendered back
 to shell text **unexpanded**, its kind, every command it contains (loop
 bodies and `$(...)` substitutions included), and its variable analysis —
 `free_variables` (session names the statement reads) and `bound_variables`
 (names it writes or binds itself).
+
+`&source[planned.span.clone()]` is the statement exactly as written,
+including any heredoc body through its closing delimiter. Store it beside the
+plan when a record must show the text that was approved; `Plan::rendered` is
+rebuilt from the parse and normalizes spacing and quoting.
 
 Nothing executes. A plan is parse information: `${HOME}` and `$(...)` appear
 exactly as written, no substitution has run, and no filesystem has been
@@ -1532,7 +1538,7 @@ as JSON on stdout, so a consumer in any language reaches it:
 $ kaish --plan "python3 <<'PY'
 import os
 PY"
-{"statements":[{"index":0,"plan":{"rendered":"python3 <<'PY'\nimport os\nPY",
+{"statements":[{"index":0,"span":{"start":0,"end":27},"plan":{"rendered":"python3 <<'PY'\nimport os\nPY",
 "statement_kind":"pipeline","commands":[{"name":"python3","args":[],
 "redirects":[{"kind":"<<","target":{"plain":"'PY'"}}],"background":false,
 "heredocs":[{"index":0,"delimiter":"PY","literal":true,"strip_tabs":false,

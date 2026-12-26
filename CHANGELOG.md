@@ -13,6 +13,7 @@ breaking entries are marked **BREAKING**.
 ### Added
 
 - **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
+- **BREAKING: `PlannedStatement` gains `span`, the statement's byte range in the source.** Embedders can store the text exactly as written beside its plan. The range includes heredoc bodies and excludes the `;` or newline that ends the statement.
 
 ### Fixed
 
