@@ -464,6 +464,11 @@ impl BackendDispatcher {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
 
+        let _concurrency_permit = match crate::spawn::try_acquire_launch_permit(&ctx.child_launch_policy, name) {
+            Ok(permit) => permit,
+            Err(result) => return Some(result),
+        };
+
         // On Unix, always put the child in its own process group so a
         // cancel can `killpg` the whole tree (the child plus any
         // grandchildren) — matching the production spawn site
@@ -475,15 +480,29 @@ impl BackendDispatcher {
         // there is no signal-handler restoration to gate here.
         #[cfg(unix)]
         {
+            use std::os::fd::AsRawFd;
             let kill_on_parent_death = ctx.kill_children_on_parent_death;
             let parent_pid = std::process::id();
-            // SAFETY: setpgid, prctl, and getppid are async-signal-safe per
-            // POSIX; safe to call between fork and exec.
+            #[cfg(target_os = "linux")]
+            let cgroup_procs_raw_fd = ctx
+                .child_launch_policy
+                .cgroup_procs_fd
+                .as_ref()
+                .map(|fd| fd.as_raw_fd());
+            let nice = ctx.child_launch_policy.nice;
+            // SAFETY: setpgid, pwrite, setpriority, prctl, and getppid are
+            // async-signal-safe (no alloc, locks, logs, or panics); safe to
+            // call between fork and exec.
             #[allow(unsafe_code)]
             unsafe {
                 cmd.pre_exec(move || {
                     nix::unistd::setpgid(nix::unistd::Pid::from_raw(0), nix::unistd::Pid::from_raw(0))
                         .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                    crate::spawn::apply_child_launch_policy(
+                        #[cfg(target_os = "linux")]
+                        cgroup_procs_raw_fd,
+                        nice,
+                    )?;
                     if kill_on_parent_death {
                         arm_parent_death_signal(parent_pid)?;
                     }

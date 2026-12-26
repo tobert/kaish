@@ -17,7 +17,9 @@ use crate::ast::Value;
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::builtin::read_repeatable_strings;
 #[cfg(feature = "subprocess")]
-use super::spawn::resolve_in_path;
+use super::spawn::{resolve_in_path, virtual_cwd_error};
+#[cfg(feature = "subprocess")]
+use crate::spawn::{hermetic_env, spawn_process, OutputPolicy, SpawnContext, SpawnRequest, StdinPolicy};
 use crate::tools::{exec_context, external_commands_unavailable_error, schema_from_clap, ExternalCommandsUnavailable, validate_against_schema, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 use crate::validator::ValidationIssue;
 
@@ -315,6 +317,11 @@ fn print_env_with_overrides(
 }
 
 /// Execute a command with modified environment.
+///
+/// Routed through [`spawn_process`] so `env VAR=1 cmd` gets the same process
+/// group, `PR_SET_PDEATHSIG`, [`ChildLaunchPolicy`](crate::ChildLaunchPolicy),
+/// cancellation, pidfd kill, and bounded output discipline as every other
+/// child process.
 #[cfg(feature = "subprocess")]
 async fn execute_with_env(
     ctx: &mut ExecContext,
@@ -324,15 +331,9 @@ async fn execute_with_env(
     unset: &[String],
     clear: bool,
 ) -> ExecResult {
-    use tokio::process::Command;
-
     // Resolve command path (PATH lookup if not absolute), same as
     // spawn/exec/which: the kernel never reads the OS env, so a frontend
-    // that wants host PATH seeds it via `initial_vars`. `Command::new`
-    // resolves a bare name through the OS's OWN PATH when handed one
-    // directly — a hermeticity leak the other three external-command
-    // builtins already closed (kaibo round-4 finding: `env` was the one
-    // spawn site left reaching the host PATH on its own). No PATH in scope
+    // that wants host PATH seeds it via `initial_vars`. No PATH in scope
     // means nothing resolves; refuse with the same "command not found"
     // shape spawn/exec/which already use.
     let resolved_command = if command.starts_with('/') || command.starts_with("./") {
@@ -344,97 +345,60 @@ async fn execute_with_env(
             None => return ExecResult::failure(127, format!("env: {command}: command not found")),
         }
     };
-    let mut cmd = Command::new(&resolved_command);
-    cmd.args(args);
 
-    if clear {
-        cmd.env_clear();
-    } else {
-        // Set exported variables from scope. A structured value can't cross the
-        // process boundary; refuse rather than silently JSON-serializing it into
-        // the child's environment. This is an independent spawn path that
-        // bypasses `try_execute_external`, so it must run the same
-        // `structured_export_error` guard (Decision D).
-        let exported: Vec<(String, Value)> = ctx
-            .scope
-            .exported_vars()
-            .into_iter()
-            .filter(|(name, _)| !unset.contains(name))
-            .collect();
-        if let Some(msg) = crate::interpreter::structured_export_error(&exported) {
-            return ExecResult::failure(1, msg);
+    let real_cwd = match ctx.backend.resolve_real_path(&ctx.cwd) {
+        Some(p) if p.is_dir() => p,
+        Some(p) => {
+            return ExecResult::failure(
+                1,
+                format!("env: cwd '{}' does not exist or is not a directory", p.display()),
+            )
         }
-        // Binary can't cross the process boundary as an env var value either
-        // — loud, not the `[binary: N bytes]` placeholder (kept in sync with
-        // kernel.rs::try_execute_external and dispatch.rs::try_external).
-        for (name, value) in exported {
-            match crate::interpreter::value_to_text_sink_named(
-                &value,
-                "an exported environment variable value",
-            ) {
-                Ok(s) => {
-                    cmd.env(&name, s);
-                }
-                Err(e) => return ExecResult::failure(1, format!("env: {e}")),
-            }
-        }
-    }
-
-    // Remove unset variables
-    for name in unset {
-        cmd.env_remove(name);
-    }
-
-    // Apply overrides
-    for (name, value) in overrides {
-        cmd.env(name, value);
-    }
-
-    // Handle stdin. Forward raw bytes so binary piped into the child
-    // (`… | env FOO=bar gzip`) isn't lossy-decoded.
-    let stdin_data = match ctx.read_stdin_to_bytes().await {
-        Ok(d) => d,
-        Err(e) => return ExecResult::failure(1, format!("env: {e}")),
+        None => return virtual_cwd_error(&format!("env: {command}"), &ctx.cwd),
     };
-    if let Some(stdin_data) = stdin_data {
-        cmd.stdin(std::process::Stdio::piped());
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
 
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => return ExecResult::failure(127, format!("env: {}: {}", command, e)),
-        };
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            if let Err(e) = stdin.write_all(&stdin_data).await {
-                return ExecResult::failure(1, format!("env: failed to write stdin: {}", e));
-            }
+    // Build hermetic environment: empty with `-i`, otherwise scope exports
+    // minus `-u` names, then `VAR=VAL` overrides (last write wins).
+    let mut env: Vec<(String, String)> = if clear {
+        Vec::new()
+    } else {
+        match hermetic_env(&ctx.scope) {
+            Ok(exported) => exported
+                .into_iter()
+                .filter(|(name, _)| !unset.contains(name))
+                .collect(),
+            Err(e) => return ExecResult::failure(1, format!("env: {e}")),
         }
+    };
+    for (name, value) in overrides {
+        env.retain(|(existing, _)| existing != name);
+        env.push((name.clone(), value.clone()));
+    }
 
-        match child.wait_with_output().await {
-            Ok(output) => capture_to_result(output.status.code(), output.stdout, output.stderr),
-            Err(e) => ExecResult::failure(1, format!("env: failed to wait: {}", e)),
+    // Stream stdin without pre-draining so `upstream | env FOO=bar cmd` runs
+    // concurrently and preserves binary bytes verbatim.
+    let pipe_stdin = ctx.pipe_stdin.take();
+    let stdin_bytes = ctx.take_stdin();
+    let stdin = if pipe_stdin.is_some() || stdin_bytes.is_some() {
+        StdinPolicy::Piped {
+            prefix: stdin_bytes,
+            pipe: pipe_stdin,
         }
     } else {
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
+        StdinPolicy::Null
+    };
 
-        match cmd.output().await {
-            Ok(output) => capture_to_result(output.status.code(), output.stdout, output.stderr),
-            Err(e) => ExecResult::failure(127, format!("env: {}: {}", command, e)),
-        }
-    }
-}
-
-/// Build a result from a child's captured stdout/stderr: stdout keeps binary
-/// intact (text if valid UTF-8, else a Bytes result); stderr stays text.
-#[cfg(feature = "subprocess")]
-fn capture_to_result(code: Option<i32>, stdout: Vec<u8>, stderr: Vec<u8>) -> ExecResult {
-    let mut result = ExecResult::success_text_or_bytes(stdout).with_code(code.unwrap_or(-1) as i64);
-    result.err = String::from_utf8_lossy(&stderr).into_owned();
-    result
+    let spawn_ctx = SpawnContext::from_exec_context(ctx);
+    let request = SpawnRequest {
+        executable: std::path::PathBuf::from(&resolved_command),
+        argv: args.to_vec(),
+        cwd: real_cwd,
+        env,
+        stdin,
+        output: OutputPolicy::Captured,
+        label: format!("env: {command}"),
+    };
+    spawn_process(request, &spawn_ctx).await
 }
 
 /// Convert a Value to a string.
@@ -459,7 +423,14 @@ mod tests {
     fn make_ctx() -> ExecContext {
         let mut vfs = VfsRouter::new();
         vfs.mount("/", MemoryFs::new());
-        ExecContext::new(Arc::new(vfs))
+        #[cfg(feature = "localfs")]
+        vfs.mount("/tmp", crate::vfs::LocalFs::new("/tmp"));
+        let mut ctx = ExecContext::new(Arc::new(vfs));
+        #[cfg(feature = "localfs")]
+        {
+            ctx.cwd = std::path::PathBuf::from("/tmp");
+        }
+        ctx
     }
 
     #[tokio::test]

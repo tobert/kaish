@@ -4,7 +4,9 @@
 //! argv are decided" and "the child's exit code is an [`ExecResult`]":
 //! hermetic environment, stdin policy with no pre-spawn draining, captured or
 //! inherited stdout/stderr, process group plus `kill_on_drop` plus the
-//! parent-death signal, [`wait_or_kill`](crate::kernel::wait_or_kill) against
+//! parent-death signal, [`ChildLaunchPolicy`] (optional Linux cgroup v2
+//! placement, Unix nice value, and launch concurrency limit),
+//! [`wait_or_kill`](crate::kernel::wait_or_kill) against
 //! the context's cancel token, background-job pgid registration and stream
 //! tees, the fixed-ring overflow signal, and the 126/127 error classes.
 //!
@@ -22,18 +24,125 @@
 //! the whole life of the child — `kernel.cwd().await` would block for as long
 //! as `sleep 60` runs. A snapshot keeps the lock hold as short as it is today.
 
-use std::path::PathBuf;
 use std::sync::Arc;
+
+#[cfg(feature = "subprocess")]
+use std::path::PathBuf;
+#[cfg(feature = "subprocess")]
 use std::time::Duration;
 
+#[cfg(feature = "subprocess")]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "subprocess")]
 use crate::dispatch::PipelinePosition;
+#[cfg(feature = "subprocess")]
 use crate::interpreter::{ExecResult, Scope};
+#[cfg(feature = "subprocess")]
 use crate::scheduler::{
     drain_to_stream_teed_until, BoundedStream, JobId, JobManager, PipeReader, ReadOrder, DEFAULT_STREAM_MAX_SIZE,
 };
+#[cfg(feature = "subprocess")]
 use crate::tools::ExecContext;
+
+/// Embedder-supplied process launch policy applied to every external child
+/// spawned by the kernel.
+///
+/// Kept deliberately free of cgroup discovery, systemd, or container logic:
+/// embedders open and validate any target `cgroup.procs` descriptor and
+/// compute any clamped `nice` value before attaching the policy to
+/// [`KernelConfig::with_child_launch_policy`](crate::KernelConfig::with_child_launch_policy).
+#[derive(Clone, Debug, Default)]
+pub struct ChildLaunchPolicy {
+    /// Open writable file descriptor for a target cgroup v2 `cgroup.procs`.
+    /// Written with fixed `b"0\n"` via `pwrite(..., 0)` between fork and exec;
+    /// any short write or error fails the launch loudly without falling back
+    /// unconfined.
+    #[cfg(target_os = "linux")]
+    pub cgroup_procs_fd: Option<Arc<std::os::fd::OwnedFd>>,
+    /// Process scheduling priority (`PRIO_PROCESS`, `who = 0`) applied via
+    /// `setpriority` between fork and exec. Any error fails the launch loudly.
+    #[cfg(unix)]
+    pub nice: Option<i32>,
+    /// Optional semaphore bounding concurrent live child processes. A permit
+    /// is acquired with `try_acquire_owned` before `spawn()` (failing loudly
+    /// with exit code 126 when saturated) and held until the child is reaped
+    /// or dropped.
+    pub concurrency_limit: Option<Arc<tokio::sync::Semaphore>>,
+}
+
+/// Acquire a child-launch concurrency permit without waiting.
+#[cfg(feature = "subprocess")]
+pub(crate) fn try_acquire_launch_permit(
+    policy: &ChildLaunchPolicy,
+    label: &str,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ExecResult> {
+    match &policy.concurrency_limit {
+        Some(sem) => match sem.clone().try_acquire_owned() {
+            Ok(permit) => Ok(Some(permit)),
+            Err(_) => Err(ExecResult::failure(
+                126,
+                format!("{label}: child launch concurrency limit reached"),
+            )),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Apply [`ChildLaunchPolicy`]'s fork-to-exec hooks using only
+/// async-signal-safe operations (no heap allocation, no locks, no logging, no
+/// panics, raw errno only).
+///
+/// **Call only between fork and exec.** `raw_cgroup_procs_fd` must remain open
+/// in the parent across `cmd.spawn()`.
+#[cfg(all(unix, feature = "subprocess"))]
+pub(crate) fn apply_child_launch_policy(
+    #[cfg(target_os = "linux")] raw_cgroup_procs_fd: Option<std::os::fd::RawFd>,
+    nice: Option<i32>,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(raw_fd) = raw_cgroup_procs_fd {
+        const SELF_LINE: &[u8; 2] = b"0\n";
+        loop {
+            // SAFETY: `pwrite` is async-signal-safe per POSIX, `SELF_LINE` is a
+            // static 2-byte buffer, and `raw_fd` is held open by the parent for
+            // the duration of `cmd.spawn()`.
+            #[allow(unsafe_code)]
+            let n = unsafe {
+                nix::libc::pwrite(
+                    raw_fd,
+                    SELF_LINE.as_ptr().cast::<nix::libc::c_void>(),
+                    SELF_LINE.len(),
+                    0,
+                )
+            };
+            if n == SELF_LINE.len() as nix::libc::ssize_t {
+                break;
+            }
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(nix::libc::EINTR) {
+                    continue;
+                }
+                return Err(err);
+            }
+            // Short write (0 or 1 byte) — fail loudly, never run unconfined.
+            return Err(std::io::Error::from_raw_os_error(nix::libc::EIO));
+        }
+    }
+
+    if let Some(val) = nice {
+        // SAFETY: `setpriority` is a direct syscall with no heap allocation,
+        // locking, logging, or panicking. `who = 0` targets this child process.
+        #[allow(unsafe_code)]
+        let rc = unsafe { nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, val) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+
+    Ok(())
+}
 
 /// What a child process reads on stdin.
 ///
@@ -41,6 +150,7 @@ use crate::tools::ExecContext;
 /// `read x`, the bytes `read` over-read sit in the prefix and the rest is still
 /// in the pipe, so [`StdinPolicy::Piped`] carries both and writes the prefix
 /// first.
+#[cfg(feature = "subprocess")]
 pub(crate) enum StdinPolicy {
     /// `/dev/null`. The child sees immediate EOF.
     Null,
@@ -59,6 +169,7 @@ pub(crate) enum StdinPolicy {
 }
 
 /// Where a child's stdout and stderr go.
+#[cfg(feature = "subprocess")]
 pub(crate) enum OutputPolicy {
     /// Both streams are captured into fixed 10 MB tail-evicting rings. The
     /// result carries stdout (text if valid UTF-8, else `Bytes`) and stderr.
@@ -78,6 +189,7 @@ pub(crate) enum OutputPolicy {
 
 /// A child process to run, fully decided: nothing here is resolved, looked up,
 /// or defaulted by [`spawn_process`].
+#[cfg(feature = "subprocess")]
 pub(crate) struct SpawnRequest {
     /// The program to execute. Already resolved — no PATH lookup happens below.
     pub executable: PathBuf,
@@ -104,6 +216,7 @@ pub(crate) struct SpawnRequest {
 ///
 /// Each field is documented on `ExecContext` itself. The copies live here so a
 /// spawn reads the context once and releases the lock before it runs.
+#[cfg(feature = "subprocess")]
 pub(crate) struct SpawnContext {
     /// Fires when this execution path is cancelled — a Ctrl-C, a request
     /// timeout, or the `timeout` builtin's child token. Drives the
@@ -114,6 +227,8 @@ pub(crate) struct SpawnContext {
     /// Arm `PR_SET_PDEATHSIG(SIGKILL)` so a hard-killed kaish cannot orphan
     /// this child.
     pub kill_children_on_parent_death: bool,
+    /// Embedder launch policy (cgroup placement, nice priority, concurrency cap).
+    pub child_launch_policy: ChildLaunchPolicy,
     /// Where this command sits in its pipeline. Decides which stage's stdout
     /// tees into a background job's stdout node.
     pub pipeline_position: PipelinePosition,
@@ -129,6 +244,7 @@ pub(crate) struct SpawnContext {
     pub output_sequence: kaish_types::OutputSequence,
 }
 
+#[cfg(feature = "subprocess")]
 impl SpawnContext {
     /// Snapshot what a spawn needs out of an execution context.
     pub fn from_exec_context(ctx: &ExecContext) -> Self {
@@ -136,6 +252,7 @@ impl SpawnContext {
             cancel: ctx.cancel.clone(),
             kill_grace: ctx.kill_grace,
             kill_children_on_parent_death: ctx.kill_children_on_parent_death,
+            child_launch_policy: ctx.child_launch_policy.clone(),
             pipeline_position: ctx.pipeline_position,
             job_manager: ctx.job_manager.clone(),
             background_job: ctx.background_job,
@@ -157,6 +274,7 @@ impl SpawnContext {
 /// A structured value (list or record) and a binary value both fail rather
 /// than crossing the process boundary as JSON text or as a
 /// `[binary: N bytes]` placeholder.
+#[cfg(feature = "subprocess")]
 pub(crate) fn hermetic_env(scope: &Scope) -> anyhow::Result<Vec<(String, String)>> {
     let exported = scope.exported_vars();
     if let Some(message) = crate::interpreter::structured_export_error(&exported) {
@@ -181,8 +299,10 @@ pub(crate) fn hermetic_env(scope: &Scope) -> anyhow::Result<Vec<(String, String)
 /// guard is the single place that covers all returns — explicit per-return
 /// aborts were error-prone (an earlier version missed the two `Inherit`
 /// returns).
+#[cfg(feature = "subprocess")]
 struct AbortStdinCopyOnDrop(Option<tokio::task::JoinHandle<Result<(), String>>>);
 
+#[cfg(feature = "subprocess")]
 impl AbortStdinCopyOnDrop {
     /// Take the handle out without aborting it. Used on the success path,
     /// where the task is expected to stop on its own shortly after the
@@ -194,6 +314,7 @@ impl AbortStdinCopyOnDrop {
     }
 }
 
+#[cfg(feature = "subprocess")]
 impl Drop for AbortStdinCopyOnDrop {
     fn drop(&mut self) {
         if let Some(task) = self.0.take() {
@@ -207,6 +328,7 @@ impl Drop for AbortStdinCopyOnDrop {
 /// (`head -n1` after its first line, a command that never reads stdin at
 /// all). Any other write error is real: something is wrong on OUR end of
 /// the pipe, not "the child was done."
+#[cfg(feature = "subprocess")]
 fn stdin_write_error_is_expected(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::BrokenPipe
 }
@@ -224,6 +346,7 @@ fn stdin_write_error_is_expected(e: &std::io::Error) -> bool {
 /// at `poll_read`/`poll_write` — the real `pipe_stream()` reader never
 /// produces a read error by construction (its `poll_read` only ever returns
 /// `Ok`), so that branch is otherwise untestable through the real type.
+#[cfg(feature = "subprocess")]
 async fn copy_stdin_to_child<R, W>(prefix: Option<Vec<u8>>, mut pipe_in: R, mut child_stdin: W) -> Result<(), String>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -265,6 +388,7 @@ where
 /// and a wait error (1). There is no fallible path left: the one thing that
 /// could fail before the fork is building the environment, and that is
 /// [`hermetic_env`], which the caller calls first.
+#[cfg(feature = "subprocess")]
 pub(crate) async fn spawn_process(request: SpawnRequest, spawn_ctx: &SpawnContext) -> ExecResult {
     use tokio::process::Command;
 
@@ -311,6 +435,11 @@ pub(crate) async fn spawn_process(request: SpawnRequest, spawn_ctx: &SpawnContex
         OutputPolicy::Captured => None,
     };
 
+    let _concurrency_permit = match try_acquire_launch_permit(&spawn_ctx.child_launch_policy, &label) {
+        Ok(permit) => permit,
+        Err(result) => return result,
+    };
+
     // On Unix, always put the child in its own process group so cancellation
     // can `killpg` the whole tree (the child plus any grandchildren).
     // Restoring default tty-related signal handlers stays gated on
@@ -318,19 +447,35 @@ pub(crate) async fn spawn_process(request: SpawnRequest, spawn_ctx: &SpawnContex
     // terminal.
     #[cfg(unix)]
     {
+        use std::os::fd::AsRawFd;
         let restore_jc_signals = terminal_state.is_some() && inherit_output;
         // Read before the fork: the child compares `getppid()` against it to
         // catch a parent that died inside the fork/prctl window.
         let kill_on_parent_death = spawn_ctx.kill_children_on_parent_death;
         let parent_pid = std::process::id();
-        // SAFETY: setpgid, prctl, getppid, and sigaction(SIG_DFL) are all
-        // async-signal-safe per POSIX; safe to call between fork and exec.
+        // Copy the raw fd; `spawn_ctx.child_launch_policy.cgroup_procs_fd`
+        // stays alive in the parent for the entire `cmd.spawn()` call.
+        #[cfg(target_os = "linux")]
+        let cgroup_procs_raw_fd = spawn_ctx
+            .child_launch_policy
+            .cgroup_procs_fd
+            .as_ref()
+            .map(|fd| fd.as_raw_fd());
+        let nice = spawn_ctx.child_launch_policy.nice;
+        // SAFETY: setpgid, pwrite, setpriority, prctl, getppid, and
+        // sigaction(SIG_DFL) are all async-signal-safe (no alloc, locks, logs,
+        // or panics); safe to call between fork and exec.
         #[allow(unsafe_code)]
         unsafe {
             cmd.pre_exec(move || {
                 // Own process group — for kill scope.
                 nix::unistd::setpgid(nix::unistd::Pid::from_raw(0), nix::unistd::Pid::from_raw(0))
                     .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+                apply_child_launch_policy(
+                    #[cfg(target_os = "linux")]
+                    cgroup_procs_raw_fd,
+                    nice,
+                )?;
                 if kill_on_parent_death {
                     crate::dispatch::arm_parent_death_signal(parent_pid)?;
                 }
@@ -816,7 +961,7 @@ pub(crate) async fn spawn_process(request: SpawnRequest, spawn_ctx: &SpawnContex
 /// reserved only while a member lives. Signalling now reaches the members
 /// that still hold the pipe; a delayed signal could land on an unrelated
 /// group that reused the id after these members died.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "subprocess"))]
 fn signal_leftover_group(target: Option<&crate::pidfd::KillTarget>) {
     use nix::sys::signal::Signal;
     let Some(target) = target else {
@@ -824,7 +969,7 @@ fn signal_leftover_group(target: Option<&crate::pidfd::KillTarget>) {
     };
     target.signal_pg(Signal::SIGKILL);
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "subprocess"))]
 mod stdin_copy_tests {
     use super::*;
     use std::io;

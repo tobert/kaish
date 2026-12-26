@@ -207,6 +207,18 @@ pub struct ExecContext {
     /// `false` for a stand-alone `ExecContext` built outside a kernel, which
     /// is the pre-existing behavior.
     pub kill_children_on_parent_death: bool,
+    /// Embedder-supplied process launch policy applied to every external child
+    /// spawned from this context.
+    ///
+    /// Seeded from `KernelConfig::child_launch_policy`. Default is empty (no
+    /// cgroup placement, no `nice` change, no concurrency limit).
+    pub child_launch_policy: crate::spawn::ChildLaunchPolicy,
+    /// Whether the `exec` builtin may replace the current process in place.
+    ///
+    /// Seeded from `KernelConfig::allow_in_place_exec`. Defaults to `true` for
+    /// standalone `kaish`; embedded hosts set `false` so `exec` cannot replace
+    /// the host process image.
+    pub allow_in_place_exec: bool,
     /// SIGTERM-to-SIGKILL grace period for a child killed by cancellation.
     ///
     /// Seeded from `KernelConfig::kill_grace`. It lives here, not only on the
@@ -679,6 +691,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -725,6 +739,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -768,6 +784,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -811,6 +829,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -857,6 +877,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -900,6 +922,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: false,
             kill_children_on_parent_death: false,
+            child_launch_policy: crate::spawn::ChildLaunchPolicy::default(),
+            allow_in_place_exec: true,
             kill_grace: DEFAULT_KILL_GRACE,
             background_job: None,
             background_stream_output: false,
@@ -1237,6 +1261,8 @@ impl ExecContext {
             pipeline_position: PipelinePosition::Only,
             interactive: self.interactive,
             kill_children_on_parent_death: self.kill_children_on_parent_death,
+            child_launch_policy: self.child_launch_policy.clone(),
+            allow_in_place_exec: self.allow_in_place_exec,
             kill_grace: self.kill_grace,
             background_job: self.background_job,
             background_stream_output: self.background_stream_output,
