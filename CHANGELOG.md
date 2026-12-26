@@ -12,7 +12,7 @@ breaking entries are marked **BREAKING**.
 
 ### Added
 
-- **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
+- **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, verifies the result parses to the same program, and reports the outcome. `FormatOptions` sets a line-width threshold and indent.
 
 ### Fixed
 

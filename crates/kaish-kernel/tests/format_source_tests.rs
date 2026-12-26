@@ -1,4 +1,6 @@
-use kaish_kernel::{format_source, parser::parse};
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use kaish_kernel::{FormatOptions, FormatOutcome, format_source, parser::parse};
 use rstest::rstest;
 
 #[rstest]
@@ -65,13 +67,23 @@ use rstest::rstest;
 #[case::original_continuation("echo a && \\\n  echo b", "echo a && \\\n  echo b")]
 #[case::empty("", "")]
 fn formats_copyable_source(#[case] source: &str, #[case] expected: &str) {
-    let formatted = format_source(source).expect("source is valid");
+    let defaults = FormatOptions::default();
+    let result = format_source(source, &defaults).expect("source is valid");
+    let expected_outcome = if source == expected {
+        FormatOutcome::Unchanged
+    } else {
+        FormatOutcome::Reflowed
+    };
+    assert_eq!(result.outcome, expected_outcome);
+    let formatted = result.source;
     assert_eq!(formatted, expected);
     assert_eq!(
         parse(source).expect("original parses"),
         parse(&formatted).expect("formatted source parses")
     );
-    assert_eq!(format_source(&formatted).expect("format twice"), formatted);
+    let again = format_source(&formatted, &defaults).expect("format twice");
+    assert_eq!(again.source, formatted);
+    assert_eq!(again.outcome, FormatOutcome::Unchanged);
 }
 
 #[rstest]
@@ -79,10 +91,49 @@ fn formats_copyable_source(#[case] source: &str, #[case] expected: &str) {
 #[case::unclosed_quote("echo 'a")]
 fn returns_parse_diagnostics_for_invalid_source(#[case] source: &str) {
     let expected = parse(source).expect_err("invalid kaish source");
-    let errors = format_source(source).expect_err("invalid source cannot be formatted");
+    let errors = format_source(source, &FormatOptions::default())
+        .expect_err("invalid source cannot be formatted");
     assert_eq!(errors.len(), expected.len());
     for (error, expected) in errors.iter().zip(expected) {
         assert_eq!(error.span, expected.span);
         assert_eq!(error.message, expected.message);
     }
+}
+
+fn with_width(max_width: usize) -> FormatOptions {
+    let mut options = FormatOptions::default();
+    options.max_width = Some(max_width);
+    options
+}
+
+#[rstest]
+#[case::short_line_kept("a && b", 10, "a && b")]
+#[case::exact_width_kept("a && b", 6, "a && b")]
+#[case::long_line_reflowed("a && b", 5, "a &&\n  b")]
+#[case::only_long_lines_reflowed(
+    "short && x\nthis line is long && it breaks; echo z",
+    12,
+    "short && x\nthis line is long &&\n  it breaks\necho z"
+)]
+#[case::width_counts_characters("echo 会会会 && b", 14, "echo 会会会 && b")]
+#[case::crlf_not_counted("a && b\r\nc", 6, "a && b\r\nc")]
+fn max_width_limits_reflow_to_long_lines(
+    #[case] source: &str,
+    #[case] width: usize,
+    #[case] expected: &str,
+) {
+    let result = format_source(source, &with_width(width)).expect("source is valid");
+    assert_eq!(result.source, expected);
+    assert_eq!(parse(source).expect("original parses"), parse(&result.source).expect("formatted parses"));
+}
+
+#[rstest]
+#[case(0, "a &&\nb |\nc")]
+#[case(4, "a &&\n    b |\n    c")]
+fn indent_sets_operand_spaces(#[case] indent: usize, #[case] expected: &str) {
+    let mut options = FormatOptions::default();
+    options.indent = indent;
+    let result = format_source("a && b | c", &options).expect("source is valid");
+    assert_eq!(result.source, expected);
+    assert_eq!(result.outcome, FormatOutcome::Reflowed);
 }
