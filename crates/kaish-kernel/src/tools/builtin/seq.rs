@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 
 use crate::ast::Value;
+use crate::interpreter::value_to_string;
 use crate::interpreter::{ExecResult, OutputData, OutputNode};
 use crate::tools::{exec_context, schema_from_clap, validate_against_schema, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 use crate::validator::{IssueCode, ValidationIssue};
@@ -100,27 +101,25 @@ impl Tool for Seq {
         // seq FIRST LAST     -> FIRST to LAST
         // seq FIRST INC LAST -> FIRST to LAST by INC
 
-        let (first, increment, last) = match (
-            args.get_positional(0),
-            args.get_positional(1),
-            args.get_positional(2),
-        ) {
-            (Some(v1), None, None) => {
-                let last = value_to_f64(v1);
-                (1.0, 1.0, last)
-            }
-            (Some(v1), Some(v2), None) => {
-                let first = value_to_f64(v1);
-                let last = value_to_f64(v2);
-                (first, 1.0, last)
-            }
-            (Some(v1), Some(v2), Some(v3)) => {
-                let first = value_to_f64(v1);
-                let increment = value_to_f64(v2);
-                let last = value_to_f64(v3);
-                (first, increment, last)
-            }
-            _ => return ExecResult::failure(2, "seq: missing argument"),
+        if let Some(extra) = args.get_positional(3) {
+            return Ok(ExecResult::failure(
+                2,
+                format!("seq: extra operand '{}'", value_to_string(extra)),
+            ));
+        }
+        let bounds: Result<Vec<f64>, String> = (0..3)
+            .filter_map(|i| args.get_positional(i))
+            .map(value_to_f64)
+            .collect();
+        let bounds = match bounds {
+            Ok(bounds) => bounds,
+            Err(message) => return Ok(ExecResult::failure(2, message)),
+        };
+        let (first, increment, last) = match bounds.as_slice() {
+            [last] => (1.0, 1.0, *last),
+            [first, last] => (*first, 1.0, *last),
+            [first, increment, last] => (*first, *increment, *last),
+            _ => return Ok(ExecResult::failure(2, "seq: missing argument")),
         };
 
         if increment == 0.0 {
@@ -222,13 +221,24 @@ impl Tool for Seq {
     }
 }
 
-fn value_to_f64(v: &Value) -> f64 {
-    match v {
+fn value_to_f64(v: &Value) -> Result<f64, String> {
+    let number = match v {
         Value::Int(i) => *i as f64,
         Value::Float(f) => *f,
-        Value::String(s) => s.parse().unwrap_or(0.0),
-        _ => 0.0,
+        Value::String(s) => s.parse::<f64>().map_err(|_| {
+            format!("seq: invalid number '{}'", value_to_string(v))
+        })?,
+        _ => {
+            return Err(format!(
+                "seq: invalid number '{}'",
+                value_to_string(v)
+            ))
+        }
+    };
+    if number.is_nan() {
+        return Err(format!("seq: invalid number '{}'", value_to_string(v)));
     }
+    Ok(number)
 }
 
 #[cfg(test)]
@@ -371,5 +381,20 @@ mod tests {
         let result = Seq.execute(args, &mut ctx).await;
         assert!(!result.ok());
         assert!(result.err.contains("zero"));
+    }
+
+    #[test]
+    fn value_to_f64_refuses_non_numeric_and_nan() {
+        assert!(value_to_f64(&Value::String("abc".to_string())).is_err());
+        assert!(value_to_f64(&Value::String("nan".to_string())).is_err());
+        assert!(value_to_f64(&Value::Float(f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn value_to_f64_allows_infinity() {
+        assert_eq!(
+            value_to_f64(&Value::String("inf".to_string())).unwrap(),
+            f64::INFINITY
+        );
     }
 }

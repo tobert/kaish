@@ -258,3 +258,14 @@ async fn seq_w_negatives_same_width_as_padded_positives() {
         "seq -w -2 2 must pad positives to match negative width; got: {lines:?}"
     );
 }
+
+#[tokio::test]
+async fn seq_refuses_non_numeric_bound() {
+    let dir = tempdir().unwrap();
+    let mut kernel = kernel_at(dir.path());
+    for command in ["seq abc", "seq 1 abc 5", "seq 1 2 3 4", "seq nan"] {
+        let result = run(&mut kernel, command).await;
+        assert!(!result.ok(), "{command} should fail: {result:?}");
+        assert!(result.text_out().is_empty(), "{command} stdout: {result:?}");
+    }
+}
