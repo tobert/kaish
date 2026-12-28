@@ -304,6 +304,27 @@ pub(crate) fn get_path_string(
     }
 }
 
+/// Input bytes a per-character loop handles between two checkpoints.
+pub(crate) const CHECKPOINT_BYTES: usize = 16 * 1024;
+
+/// Split `text` into pieces of about [`CHECKPOINT_BYTES`], cut between
+/// characters, for a loop that checkpoints once per piece.
+pub(crate) fn checkpoint_chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut end = CHECKPOINT_BYTES.min(rest.len());
+        while !rest.is_char_boundary(end) {
+            end += 1;
+        }
+        let (chunk, tail) = rest.split_at(end);
+        rest = tail;
+        Some(chunk)
+    })
+}
+
 /// Refuse to let `ls`/`find`/`glob` report a name containing a newline as
 /// TEXT. `for f in $(cmd)`, a pipe, and `OutputData::to_canonical_string()`
 /// itself all treat one newline as one path boundary; a name that already

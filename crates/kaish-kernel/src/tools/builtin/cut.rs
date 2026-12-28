@@ -120,9 +120,7 @@ impl Tool for Cut {
         // spec loudly before `CutArgs::try_parse_from` ever runs (GH #164,
         // closing the root cause behind this GH #120 fix) —
         // `parsed.fields`/`parsed.characters` can no longer silently observe
-        // the old `[binary: N bytes]` placeholder (which `select_indices`
-        // used to parse as zero valid indices, emitting one blank line per
-        // input line instead of erroring). Reading them directly is safe.
+        // the old `[binary: N bytes]` placeholder. Reading them directly is safe.
         let fields = parsed.fields.clone()
             .or_else(|| args.get_string("fields", usize::MAX))
             .or_else(|| args.get_string("f", usize::MAX));
@@ -131,7 +129,7 @@ impl Tool for Cut {
             .or_else(|| args.get_string("characters", usize::MAX))
             .or_else(|| args.get_string("c", usize::MAX));
 
-        if delimiter.chars().count() > 1 {
+        if delimiter.chars().count() != 1 {
             return ExecResult::failure(2, "cut: delimiter must be a single character");
         }
 
@@ -139,24 +137,29 @@ impl Tool for Cut {
             return ExecResult::failure(2, "cut: must specify either -f or -c");
         }
 
+        let parse_selection = |spec: &Option<String>| {
+            spec.as_deref().map(Selection::parse).transpose()
+        };
+        let (characters, fields) = match (parse_selection(&characters), parse_selection(&fields)) {
+            (Ok(characters), Ok(fields)) => (characters, fields),
+            (Err(e), _) | (_, Err(e)) => {
+                return ExecResult::failure(2, format!("cut: invalid list: {e}"))
+            }
+        };
+        let delim_char = delimiter.chars().next().unwrap_or('\t');
+
         let mut output = Vec::new();
 
         for line in input.lines() {
             if ctx.checkpoint().await.is_err() {
                 return kaish_tool_api::Interrupted.result("cut");
             }
-            if let Some(ref char_spec) = characters {
+            if let Some(selection) = &characters {
                 // Character mode
                 let chars: Vec<char> = line.chars().collect();
-                let selected = select_indices(char_spec, chars.len());
-                let result: String = selected
-                    .iter()
-                    .filter_map(|&i| chars.get(i).copied())
-                    .collect();
-                output.push(result);
-            } else if let Some(ref field_spec) = fields {
+                output.push(selection.pick(&chars).collect());
+            } else if let Some(selection) = &fields {
                 // Field mode
-                let delim_char = delimiter.chars().next().unwrap_or('\t');
                 // A line without the delimiter has no fields to cut. GNU passes
                 // it through unchanged unless `-s` (only-delimited) is set, which
                 // suppresses it. Emitting an empty line (the old behavior) was
@@ -168,12 +171,8 @@ impl Tool for Cut {
                     continue;
                 }
                 let parts: Vec<&str> = line.split(delim_char).collect();
-                let selected = select_indices(field_spec, parts.len());
-                let result: Vec<&str> = selected
-                    .iter()
-                    .filter_map(|&i| parts.get(i).copied())
-                    .collect();
-                output.push(result.join(&delimiter));
+                let selected: Vec<&str> = selection.pick(&parts).collect();
+                output.push(selected.join(&delimiter));
             }
         }
 
@@ -193,49 +192,64 @@ impl Tool for Cut {
     }
 }
 
-/// Parse a field/character specification like "1,3,5" or "1-3" or "2-"
-/// Returns 0-indexed positions as a sorted, deduplicated list.
+/// The positions a `-f` or `-c` list selects, as 0-based inclusive ranges in
+/// increasing order without overlap.
 ///
 /// GNU cut behaviour: the selected set is the UNION of all ranges/positions,
 /// each position emitted at most once, in increasing order — regardless of
 /// the order the ranges were specified (`cut -f 3,1` outputs field 1 then 3).
-fn select_indices(spec: &str, max_len: usize) -> Vec<usize> {
-    use std::collections::BTreeSet;
-    let mut set = BTreeSet::new();
+#[derive(Debug, PartialEq)]
+struct Selection(Vec<(usize, usize)>);
 
-    for part in spec.split(',') {
-        let part = part.trim();
-        if part.contains('-') {
-            // Range specification
-            let parts: Vec<&str> = part.split('-').collect();
-            let start = parts
-                .first()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(1);
-            let end = parts
-                .get(1)
-                .and_then(|s| {
-                    if s.is_empty() {
-                        Some(max_len)
-                    } else {
-                        s.parse::<usize>().ok()
-                    }
-                })
-                .unwrap_or(max_len);
-
-            for i in start..=end {
-                if i > 0 && i <= max_len {
-                    set.insert(i - 1); // Convert to 0-indexed
+impl Selection {
+    /// Parse a list like `1,3,5`, `1-3`, `2-`, or `-4`.
+    fn parse(spec: &str) -> Result<Self, String> {
+        let mut ranges = Vec::new();
+        for part in spec.split(',') {
+            let part = part.trim();
+            let refuse = |rule: &str| format!("{part:?} in {spec:?} {rule} (try: 1,3 or 2-4 or 3-)");
+            let position = |text: &str| match text.parse::<usize>() {
+                // `parse` accepts a sign.
+                _ if !text.bytes().all(|b| b.is_ascii_digit()) => {
+                    Err(refuse("is not a position or a range"))
                 }
+                Ok(0) => Err(refuse("is not a position: positions start at 1")),
+                Ok(n) => Ok(n - 1),
+                Err(_) => Err(refuse("is not a position or a range")),
+            };
+            let (first, last) = match part.split_once('-') {
+                None => {
+                    let only = position(part)?;
+                    (only, only)
+                }
+                Some(("", "")) => return Err(refuse("has no start and no end")),
+                Some(("", end)) => (0, position(end)?),
+                Some((start, "")) => (position(start)?, usize::MAX),
+                Some((start, end)) => (position(start)?, position(end)?),
+            };
+            if first > last {
+                return Err(refuse("ends before it starts"));
             }
-        } else if let Ok(n) = part.parse::<usize>()
-            && n > 0 && n <= max_len
-        {
-            set.insert(n - 1); // Convert to 0-indexed
+            ranges.push((first, last));
         }
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (first, last) in ranges {
+            match merged.last_mut() {
+                Some(previous) if first <= previous.1 => previous.1 = previous.1.max(last),
+                _ => merged.push((first, last)),
+            }
+        }
+        Ok(Self(merged))
     }
 
-    set.into_iter().collect()
+    /// The selected items of `items`, in order.
+    fn pick<'a, T: Copy>(&'a self, items: &'a [T]) -> impl Iterator<Item = T> + 'a {
+        self.0.iter().flat_map(move |&(first, last)| {
+            let end = last.saturating_add(1).min(items.len());
+            items[first.min(end)..end].iter().copied()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -372,12 +386,19 @@ mod tests {
     }
 
     #[test]
-    fn test_select_indices() {
-        assert_eq!(select_indices("1", 5), vec![0]);
-        assert_eq!(select_indices("1,3", 5), vec![0, 2]);
-        assert_eq!(select_indices("1-3", 5), vec![0, 1, 2]);
-        assert_eq!(select_indices("2-", 5), vec![1, 2, 3, 4]);
-        assert_eq!(select_indices("1,3-5", 5), vec![0, 2, 3, 4]);
+    fn test_selection() {
+        let pick = |spec: &str| -> Vec<usize> {
+            Selection::parse(spec).unwrap().pick(&[0, 1, 2, 3, 4]).collect()
+        };
+        assert_eq!(pick("1"), vec![0]);
+        assert_eq!(pick("1,3"), vec![0, 2]);
+        assert_eq!(pick("1-3"), vec![0, 1, 2]);
+        assert_eq!(pick("2-"), vec![1, 2, 3, 4]);
+        assert_eq!(pick("-2"), vec![0, 1]);
+        assert_eq!(pick("1,3-5"), vec![0, 2, 3, 4]);
+        assert_eq!(pick("3,1,1-2"), vec![0, 1, 2]);
+        assert_eq!(pick("4-9,7"), vec![3, 4]);
+        assert_eq!(pick("9"), Vec::<usize>::new());
     }
 
     // --- Additional tests for edge cases and common patterns ---

@@ -14,8 +14,15 @@ breaking entries are marked **BREAKING**.
 
 - **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
 
+### Changed
+
+- **Text builtins are much faster on large input.** `awk` keeps up to 256 compiled regexes, `sort` extracts each key once per line, and `base64`, `tr`, and `xxd -p` check for cancellation per 16 KiB instead of per byte.
+- **`grep -q` and `-l` stop searching at the first match.** They and `-c` also skip building the rows and JSON records that these modes never print. `-c` still counts every match.
+
 ### Fixed
 
+- **`cut` refuses an invalid `-f` or `-c` list with exit 2.** A word, position 0, an empty entry, or a backwards range such as `3-1` was ignored, which printed blank or partial lines. An empty `-d` is refused too; it meant TAB.
+- **`sort -V` orders every pair of lines.** `1a` and `01` compared as equal, so the output followed the input order and `sort -Vu` dropped one of them.
 - **`kaish-clear` no longer panics inside a loop or under a per-call variable overlay.** It replaced the scope with a one-frame scope, and the frame's owner then popped the root.
 - **Newlines after `&&`, `||`, and `|` continue the command.** Blank lines and comments can precede the next operand. A missing operand raises a parse error, and the interactive shell waits for continued input.
 

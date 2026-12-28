@@ -2,7 +2,9 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
+use std::collections::HashMap;
 
+use super::checkpoint_chunks;
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
@@ -87,21 +89,18 @@ impl Tool for Tr {
 
         // `-c` complements SET1: every membership test against chars1 is
         // inverted, so the operation applies to characters NOT in SET1.
-        let in_set1 = |c: &char| chars1.contains(c) != complement;
+        let set1_members = CharMap::set(&chars1);
+        let in_set1 = |c: char| set1_members.contains(c) != complement;
 
         let output = if delete {
             // Delete mode: remove all characters in (the possibly-complemented)
-            // set1 — `tr -cd '[:digit:]'` keeps only digits. A manual loop
-            // (rather than `.filter().collect()`) so the checkpoint covers
-            // this whole O(n) pass.
+            // set1 — `tr -cd '[:digit:]'` keeps only digits.
             let mut result = String::with_capacity(input.len());
-            for c in input.chars() {
+            for chunk in checkpoint_chunks(&input) {
                 if ctx.checkpoint().await.is_err() {
                     return kaish_tool_api::Interrupted.result("tr");
                 }
-                if !in_set1(&c) {
-                    result.push(c);
-                }
+                result.extend(chunk.chars().filter(|&c| !in_set1(c)));
             }
             result
         } else if let Some(ref c2) = chars2 {
@@ -110,21 +109,21 @@ impl Tool for Tr {
             // set1) maps to set2's *last* char — a simplification of GNU's
             // positional mapping that's right whenever set2 is a single char
             // (the overwhelmingly common `tr -c SET ' '` idiom).
+            let translation = CharMap::translation(&chars1, c2);
             let mut translated = String::with_capacity(input.len());
-            for c in input.chars() {
+            for chunk in checkpoint_chunks(&input) {
                 if ctx.checkpoint().await.is_err() {
                     return kaish_tool_api::Interrupted.result("tr");
                 }
-                let out_c = if complement {
-                    if in_set1(&c) {
+                translated.extend(chunk.chars().map(|c| {
+                    if !complement {
+                        translation.get(c).unwrap_or(c)
+                    } else if in_set1(c) {
                         *c2.last().unwrap_or(&c)
                     } else {
                         c
                     }
-                } else {
-                    translate_char(c, &chars1, c2)
-                };
-                translated.push(out_c);
+                }));
             }
 
             if squeeze {
@@ -147,7 +146,7 @@ impl Tool for Tr {
             }
         } else if squeeze {
             // Squeeze-only mode: squeeze runs of chars in the (complemented) set1.
-            match squeeze_set(&input, |c| in_set1(c), ctx).await {
+            match squeeze_set(&input, in_set1, ctx).await {
                 Ok(s) => s,
                 Err(i) => return i.result("tr"),
             }
@@ -308,13 +307,44 @@ fn expand_char_set(spec: &str) -> Vec<char> {
     chars
 }
 
-/// Translate a character using set1 -> set2 mapping.
-fn translate_char(c: char, set1: &[char], set2: &[char]) -> char {
-    if let Some(pos) = set1.iter().position(|&x| x == c) {
-        // Use corresponding char from set2, or last char if set2 is shorter
-        *set2.get(pos).or_else(|| set2.last()).unwrap_or(&c)
-    } else {
-        c
+/// A character-to-character table: an array for ASCII, a map for the rest.
+struct CharMap {
+    ascii: [Option<char>; 128],
+    other: HashMap<char, char>,
+}
+
+impl CharMap {
+    /// Map each character to itself, for membership tests.
+    fn set(members: &[char]) -> Self {
+        Self::translation(members, members)
+    }
+
+    /// Map SET1 to SET2 by position. The last character of a shorter SET2
+    /// repeats, an empty SET2 changes nothing, and the first of a repeated
+    /// SET1 character wins.
+    fn translation(from: &[char], to: &[char]) -> Self {
+        let mut map = Self { ascii: [None; 128], other: HashMap::new() };
+        for (position, &c) in from.iter().enumerate() {
+            let target = *to.get(position).or(to.last()).unwrap_or(&c);
+            match map.ascii.get_mut(c as usize) {
+                Some(slot) => *slot = slot.or(Some(target)),
+                None => {
+                    map.other.entry(c).or_insert(target);
+                }
+            }
+        }
+        map
+    }
+
+    fn get(&self, c: char) -> Option<char> {
+        match self.ascii.get(c as usize) {
+            Some(slot) => *slot,
+            None => self.other.get(&c).copied(),
+        }
+    }
+
+    fn contains(&self, c: char) -> bool {
+        self.get(c).is_some()
     }
 }
 
@@ -324,34 +354,29 @@ async fn squeeze_chars(
     squeeze_set: &[char],
     ctx: &mut ExecContext,
 ) -> Result<String, kaish_tool_api::Interrupted> {
-    squeeze_set_pred(input, |c| squeeze_set.contains(c), ctx).await
+    let members = CharMap::set(squeeze_set);
+    self::squeeze_set(input, |c| members.contains(c), ctx).await
 }
 
 /// Squeeze runs of characters matching `in_set` (predicate form, so `-c`
 /// complement squeezing can invert membership).
 async fn squeeze_set(
     input: &str,
-    in_set: impl Fn(&char) -> bool,
-    ctx: &mut ExecContext,
-) -> Result<String, kaish_tool_api::Interrupted> {
-    squeeze_set_pred(input, in_set, ctx).await
-}
-
-async fn squeeze_set_pred(
-    input: &str,
-    in_set: impl Fn(&char) -> bool,
+    in_set: impl Fn(char) -> bool,
     ctx: &mut ExecContext,
 ) -> Result<String, kaish_tool_api::Interrupted> {
     let mut result = String::new();
     let mut prev: Option<char> = None;
 
-    for c in input.chars() {
+    for chunk in checkpoint_chunks(input) {
         ctx.checkpoint().await?;
-        let should_squeeze = in_set(&c) && prev == Some(c);
-        if !should_squeeze {
-            result.push(c);
+        for c in chunk.chars() {
+            let should_squeeze = prev == Some(c) && in_set(c);
+            if !should_squeeze {
+                result.push(c);
+            }
+            prev = Some(c);
         }
-        prev = Some(c);
     }
 
     Ok(result)

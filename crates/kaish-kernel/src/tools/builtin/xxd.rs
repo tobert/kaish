@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use std::path::Path;
 
+use super::{checkpoint_chunks, CHECKPOINT_BYTES};
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
@@ -202,7 +203,7 @@ async fn classic_hex(
 
         // Hex pairs (groups of 2 bytes separated by space)
         for (j, byte) in chunk.iter().enumerate() {
-            output.push_str(&format!("{:02x}", byte));
+            push_hex(&mut output, *byte);
             if j % 2 == 1 {
                 output.push(' ');
             }
@@ -232,22 +233,29 @@ async fn classic_hex(
     Ok(output)
 }
 
+/// Append `byte` as two lowercase hex digits.
+fn push_hex(output: &mut String, byte: u8) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+    output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+}
+
 /// Plain hex: just hex bytes, no address or ASCII. 30 bytes per line.
 async fn plain_hex(
     bytes: &[u8],
     ctx: &mut ExecContext,
 ) -> Result<String, kaish_tool_api::Interrupted> {
-    let mut output = String::new();
-    for (i, byte) in bytes.iter().enumerate() {
+    const LINE: usize = 30;
+    let mut output = String::with_capacity(bytes.len() * 2 + bytes.len() / LINE + 1);
+    for chunk in bytes.chunks(CHECKPOINT_BYTES / LINE * LINE) {
         ctx.checkpoint().await?;
-        output.push_str(&format!("{:02x}", byte));
-        if i > 0 && (i + 1) % 30 == 0 {
+        for line in chunk.chunks(LINE) {
+            for &byte in line {
+                push_hex(&mut output, byte);
+            }
+            // The final, partial line is terminated too.
             output.push('\n');
         }
-    }
-    // Terminate the final (partial) line too (builtin-sweep P4.1).
-    if !output.is_empty() && !output.ends_with('\n') {
-        output.push('\n');
     }
     Ok(output)
 }
@@ -255,16 +263,13 @@ async fn plain_hex(
 /// Reverse: parse hex input back to text.
 async fn reverse_hex(input: &str, plain: bool, ctx: &mut ExecContext) -> ExecResult {
     let hex_str = if plain {
-        // Plain mode: input is just hex chars. A manual loop (rather than
-        // `.filter().collect()`) so the checkpoint covers this whole pass.
+        // Plain mode: input is just hex chars.
         let mut hex = String::with_capacity(input.len());
-        for c in input.chars() {
+        for chunk in checkpoint_chunks(input) {
             if ctx.checkpoint().await.is_err() {
                 return kaish_tool_api::Interrupted.result("xxd");
             }
-            if c.is_ascii_hexdigit() {
-                hex.push(c);
-            }
+            hex.extend(chunk.chars().filter(char::is_ascii_hexdigit));
         }
         hex
     } else {
@@ -297,24 +302,18 @@ async fn reverse_hex(input: &str, plain: bool, ctx: &mut ExecContext) -> ExecRes
 
     // Convert hex string to bytes
     let mut bytes = Vec::with_capacity(hex_str.len() / 2);
-    let chars: Vec<char> = hex_str.chars().collect();
-    let mut i = 0;
-    while i + 1 < chars.len() {
+    for chunk in hex_str.as_bytes().chunks(CHECKPOINT_BYTES) {
         if ctx.checkpoint().await.is_err() {
             return kaish_tool_api::Interrupted.result("xxd");
         }
-        let high = chars[i].to_digit(16);
-        let low = chars[i + 1].to_digit(16);
-        match (high, low) {
-            (Some(h), Some(l)) => bytes.push((h * 16 + l) as u8),
-            _ => {
-                return ExecResult::failure(
-                    2,
-                    format!("xxd: invalid hex at position {}", i),
-                )
+        for pair in chunk.chunks_exact(2) {
+            let high = char::from(pair[0]).to_digit(16);
+            let low = char::from(pair[1]).to_digit(16);
+            match (high, low) {
+                (Some(h), Some(l)) => bytes.push((h * 16 + l) as u8),
+                _ => unreachable!("only hex digits were collected"),
             }
         }
-        i += 2;
     }
 
     // Reversed bytes: text if valid UTF-8, otherwise a binary result.

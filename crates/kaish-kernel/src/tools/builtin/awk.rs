@@ -11,6 +11,7 @@ use clap::{CommandFactory, Parser};
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::ast::Value;
 use crate::interpreter::{ExecResult, OutputData};
@@ -19,10 +20,36 @@ use crate::tools::builtin::read_repeatable_strings;
 use crate::tools::builtin::regex_dialect::gawk_ere_to_regex;
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
-/// Compile an awk regex literal (`/re/`) or dynamic string as gawk's ERE.
-fn compile_ere(pattern: &str) -> Result<Regex, String> {
-    let engine_pattern = gawk_ere_to_regex(pattern).map_err(|e| format!("invalid regex: {e}"))?;
-    Regex::new(&engine_pattern).map_err(|e| format!("invalid regex: {e}"))
+/// Compiled regexes, kept across records: compiling one costs far more than
+/// matching a line with it.
+#[derive(Default)]
+struct RegexCache {
+    /// `Arc` because cloning a `Regex` discards its warmed-up match state.
+    compiled: HashMap<String, Arc<Regex>>,
+}
+
+impl RegexCache {
+    /// Patterns kept before the cache starts over. A program can build a new
+    /// pattern per record (`$0 ~ $1`), which must not grow without limit.
+    const CAPACITY: usize = 256;
+
+    /// Compile an awk regex literal (`/re/`) or dynamic string as gawk's ERE.
+    fn compile_ere(&mut self, pattern: &str) -> Result<Arc<Regex>, String> {
+        self.get(pattern).map_err(|e| format!("invalid regex: {e}"))
+    }
+
+    fn get(&mut self, pattern: &str) -> Result<Arc<Regex>, String> {
+        if let Some(regex) = self.compiled.get(pattern) {
+            return Ok(Arc::clone(regex));
+        }
+        let engine_pattern = gawk_ere_to_regex(pattern).map_err(|e| e.to_string())?;
+        let regex = Arc::new(Regex::new(&engine_pattern).map_err(|e| e.to_string())?);
+        if self.compiled.len() >= Self::CAPACITY {
+            self.compiled.clear();
+        }
+        self.compiled.insert(pattern.to_string(), Arc::clone(&regex));
+        Ok(regex)
+    }
 }
 
 /// Unescape a `-F` or `-v` argument the way gawk reads a string constant
@@ -139,17 +166,19 @@ fn awk_unescape_cli_value(raw: &str) -> String {
 /// one-character separator is a literal split (POSIX), and anything longer
 /// reads as a gawk ERE via [`gawk_ere_to_regex`]. `label` names the caller
 /// (`"FS"` or `"split() separator"`) in the compile-error message.
-fn split_on_field_separator(text: &str, sep: &str, label: &str) -> Result<Vec<String>, String> {
+fn split_on_field_separator(
+    regexes: &mut RegexCache,
+    text: &str,
+    sep: &str,
+    label: &str,
+) -> Result<Vec<String>, String> {
     if sep == " " {
         return Ok(text.split_whitespace().map(str::to_string).collect());
     }
     if sep.chars().count() == 1 {
         return Ok(text.split(sep).map(str::to_string).collect());
     }
-    let engine_pattern = gawk_ere_to_regex(sep)
-        .map_err(|e| format!("invalid {label} regex {sep:?}: {e}"))?;
-    let re = Regex::new(&engine_pattern)
-        .map_err(|e| format!("invalid {label} regex {sep:?}: {e}"))?;
+    let re = regexes.get(sep).map_err(|e| format!("invalid {label} regex {sep:?}: {e}"))?;
     Ok(re.split(text).map(str::to_string).collect())
 }
 
@@ -2086,6 +2115,7 @@ struct AwkRuntime {
     /// Indexed by the rule's position in `AwkProgram.rules`.
     /// Non-range rules always read `false` here and never write it.
     range_active: Vec<bool>,
+    regexes: RegexCache,
 }
 
 impl AwkRuntime {
@@ -2109,6 +2139,7 @@ impl AwkRuntime {
             nr: 0,
             nf: 0,
             range_active: Vec::new(),
+            regexes: RegexCache::default(),
         }
     }
 
@@ -2171,7 +2202,7 @@ impl AwkRuntime {
         // value has been through `awk_unescape_cli_value`. Neither needs a
         // further rewrite — a single character is a literal separator
         // (POSIX), and anything longer is a gawk ERE.
-        let parts = split_on_field_separator(record, &fs, "FS")?;
+        let parts = split_on_field_separator(&mut self.regexes, record, &fs, "FS")?;
 
         for part in parts {
             self.fields.push(AwkValue::StrNum(part));
@@ -2297,7 +2328,7 @@ impl AwkRuntime {
             Pattern::All => Ok(true),
             Pattern::Begin | Pattern::End => Ok(false),
             Pattern::Regex(re) => {
-                let regex = compile_ere(re)?;
+                let regex = self.regexes.compile_ere(re)?;
                 Ok(regex.is_match(&self.get_field(0).to_string()))
             }
             Pattern::Expr(expr) => {
@@ -2341,7 +2372,7 @@ impl AwkRuntime {
     fn eval_simple_pattern(&mut self, pattern: &Pattern) -> Result<bool, String> {
         match pattern {
             Pattern::Regex(re) => {
-                let regex = compile_ere(re)?;
+                let regex = self.regexes.compile_ere(re)?;
                 Ok(regex.is_match(&self.get_field(0).to_string()))
             }
             Pattern::Expr(expr) => {
@@ -2616,7 +2647,7 @@ impl AwkRuntime {
             Expr::String(s) => Ok(AwkValue::String(s.clone())),
             Expr::Regex(re) => {
                 // When regex is used as expression, match against $0
-                let regex = compile_ere(re)?;
+                let regex = self.regexes.compile_ere(re)?;
                 let matched = regex.is_match(&self.get_field(0).to_string());
                 Ok(AwkValue::Number(if matched { 1.0 } else { 0.0 }))
             }
@@ -2722,7 +2753,7 @@ impl AwkRuntime {
                     Expr::Regex(re) => re.clone(),
                     _ => self.eval_expr(right)?.to_string(),
                 };
-                let regex = compile_ere(&pattern)?;
+                let regex = self.regexes.compile_ere(&pattern)?;
                 let matched = regex.is_match(&l);
                 let result = if op == BinOp::Match { matched } else { !matched };
                 Ok(AwkValue::Number(if result { 1.0 } else { 0.0 }))
@@ -2884,7 +2915,7 @@ impl AwkRuntime {
                 // mode, one character is a literal split, anything longer is
                 // a gawk ERE. An invalid regex is a loud error, not a silent
                 // literal-split fallback (gawk: fatal).
-                let parts = split_on_field_separator(&s, &sep, "split() separator")?;
+                let parts = split_on_field_separator(&mut self.regexes, &s, &sep, "split() separator")?;
                 let count = parts.len();
 
                 // Clear the target array first (awk semantics: split always empties it),
@@ -2933,7 +2964,7 @@ impl AwkRuntime {
                     Expr::Regex(re) => re.clone(),
                     other => self.eval_expr(other)?.to_string(),
                 };
-                let regex = compile_ere(&pattern)?;
+                let regex = self.regexes.compile_ere(&pattern)?;
                 if let Some(m) = regex.find(&s) {
                     let rstart = s[..m.start()].chars().count() as i64 + 1;
                     let rlength = m.as_str().chars().count() as i64;
@@ -2956,7 +2987,7 @@ impl AwkRuntime {
                     Expr::Regex(re) => re.clone(),
                     other => self.eval_expr(other)?.to_string(),
                 };
-                let regex = compile_ere(&pattern_str)?;
+                let regex = self.regexes.compile_ere(&pattern_str)?;
 
                 // Evaluate the replacement template string (arg 1).
                 let repl_template = self.eval_expr(&args[1])?.to_string();
@@ -3122,6 +3153,17 @@ impl AwkRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regex_cache_stays_within_its_capacity() {
+        let mut cache = RegexCache::default();
+        for n in 0..RegexCache::CAPACITY * 3 {
+            cache.get(&format!("^{n}$")).unwrap();
+            assert!(cache.compiled.len() <= RegexCache::CAPACITY);
+        }
+        let first = cache.get("^x$").unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.get("^x$").unwrap()), "a repeated pattern recompiled");
+    }
     use crate::tools::ExecContext;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;

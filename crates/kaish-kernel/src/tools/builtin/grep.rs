@@ -482,7 +482,13 @@ impl Grep {
             multiline,
             encoding: encoding.clone(),
             binary_detection,
-            max_count,
+            // `-q` and `-l` need to know only whether anything matches.
+            max_count: if quiet || files_only {
+                Some(max_count.map_or(1, |max| max.min(1)))
+            } else {
+                max_count
+            },
+            counts_only: quiet || files_only || count_only,
             anchors: wants_anchors.then(|| ctx.line_hasher.clone()),
         };
         // Checks apply whenever --hashline is asked for; --json only wins the render.
@@ -1760,6 +1766,8 @@ struct GrepOptions {
     /// Stop after this many matching lines (GNU `--max-count`). `None` = no
     /// limit; `Some(0)` matches nothing.
     max_count: Option<usize>,
+    /// Count matches and render nothing, for `-q`, `-l`, and `-c`.
+    counts_only: bool,
     /// Hash rows from a named file for their anchors (`--json`,
     /// `--hashline`). Also turns context lines into rows, since they are
     /// file lines `edit` can address.
@@ -2021,6 +2029,11 @@ fn render_events(events: &[SearchEvent], opts: &GrepOptions, filename: Option<&s
             }
         }
         match event {
+            SearchEvent::Match(m) if opts.counts_only => {
+                match_count += 1;
+                matched_lines += m.line_text.matches('\n').count() + 1;
+            }
+            SearchEvent::Context(_) | SearchEvent::ContextBreak if opts.counts_only => {}
             SearchEvent::Match(m) => {
                 // `0` is the text renderer's fallback for an unnumbered
                 // searcher, never an anchor: a row that does not know its
@@ -2823,6 +2836,7 @@ mod tests {
             encoding: None,
             binary_detection: BinaryDetection::quit(b'\x00'),
             max_count: None,
+            counts_only: false,
             anchors: None,
         };
         grep_lines_structured(content, &matcher, &opts, path).unwrap()
@@ -3155,6 +3169,7 @@ mod tests {
             encoding: None,
             binary_detection: BinaryDetection::quit(b'\x00'),
             max_count: None,
+            counts_only: false,
             anchors: None,
         }
     }
