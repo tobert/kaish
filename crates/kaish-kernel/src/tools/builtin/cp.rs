@@ -124,17 +124,13 @@ impl Tool for Cp {
 
         // POSIX: `cp SRC DST` for one source, `cp SRC... DIR/` for many.
         // Last positional is the destination.
-        let (sources, dest_value) = match args.positional.split_last() {
-            Some((last, rest)) if !rest.is_empty() => (rest, last),
+        let mut sources = match super::path_operands(&args, 0) {
+            Ok(paths) => paths,
+            Err(e) => return ExecResult::failure(1, format!("cp: {e}")),
+        };
+        let dest = match sources.pop() {
+            Some(dest) if !sources.is_empty() => dest,
             _ => return ExecResult::failure(2, "cp: missing file operand (need source and destination)"),
-        };
-        let dest = match crate::interpreter::value_to_text_sink_named(dest_value, "a path") {
-            Ok(d) => d,
-            Err(e) => return ExecResult::failure(1, format!("cp: {e}")),
-        };
-        let sources = match crate::interpreter::values_to_text_sink_named(sources, "a path") {
-            Ok(s) => s,
-            Err(e) => return ExecResult::failure(1, format!("cp: {e}")),
         };
         let dst_path = ctx.resolve_path(&dest);
 

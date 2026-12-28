@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 
 use crate::interpreter::{ExecResult, OutputData, OutputNode};
-use crate::output_limit::{parse_size, OutputLimitConfig};
+use crate::output_limit::{format_size, parse_size, OutputLimitConfig};
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
 /// Output limit tool: inspect and modify output size limit configuration.
@@ -140,18 +140,6 @@ fn show_config(ctx: &ExecContext) -> ExecResult {
 
 fn on_off(v: bool) -> String {
     if v { "on".to_string() } else { "off".to_string() }
-}
-
-fn format_size(bytes: usize) -> String {
-    if bytes == 0 {
-        "0".to_string()
-    } else if bytes % (1024 * 1024) == 0 {
-        format!("{}M", bytes / (1024 * 1024))
-    } else if bytes % 1024 == 0 {
-        format!("{}K", bytes / 1024)
-    } else {
-        bytes.to_string()
-    }
 }
 
 #[cfg(test)]

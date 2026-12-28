@@ -38,6 +38,7 @@ directories = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 
 # Terminal colors and sizing
 owo-colors = "4"

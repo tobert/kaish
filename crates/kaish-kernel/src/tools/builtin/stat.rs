@@ -88,11 +88,11 @@ impl Tool for Stat {
         let mut text = String::new();
         let mut last_err: Option<String> = None;
 
-        for value in &args.positional {
-            let path_str = match crate::interpreter::value_to_text_sink_named(value, "a path") {
-                Ok(p) => p,
-                Err(e) => return ExecResult::failure(1, format!("stat: {e}")),
-            };
+        let paths = match super::path_operands(&args, 0) {
+            Ok(paths) => paths,
+            Err(e) => return ExecResult::failure(1, format!("stat: {e}")),
+        };
+        for path_str in paths {
             let resolved = ctx.resolve_path(&path_str);
             // Default describes the link itself (lstat); -L follows to the
             // target, matching GNU `stat` (which does not follow by default).

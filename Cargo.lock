@@ -1124,6 +1124,7 @@ dependencies = [
  "tempfile",
  "terminal_size",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "unicode-width",

@@ -406,15 +406,17 @@ impl Grep {
 
         let multiline = args.has_flag("multiline") || args.has_flag("U");
         let encoding = args.get_string("encoding", usize::MAX);
-        let binary_mode = args
-            .get_string("binary", usize::MAX)
-            .unwrap_or_else(|| "quit".into());
+        let binary_mode = parsed.binary.clone().unwrap_or_else(|| "quit".into());
         let binary_detection = match binary_mode.as_str() {
             "none" | "text" => BinaryDetection::none(),
             "without-match" => BinaryDetection::convert(b'\x00'),
-            // Default: quit on first null byte (skips most binary content
-            // gracefully; matches the legacy "skip non-UTF-8" intent).
-            _ => BinaryDetection::quit(b'\x00'),
+            "quit" => BinaryDetection::quit(b'\x00'),
+            other => {
+                return ExecResult::failure(
+                    2,
+                    format!("grep: invalid --binary value '{other}': use quit, none, text, or without-match"),
+                );
+            }
         };
 
         // One translation feeds every search path below: streaming stdin, the
@@ -526,7 +528,7 @@ impl Grep {
             // otherwise-unstattable operand falls to the walker, preserving the
             // pre-#105 behavior for a bad root.
             let operands: Vec<String> =
-                match crate::interpreter::values_to_text_sink_named(&args.positional[1..], "a path") {
+                match super::path_operands(&args, 1) {
                     Ok(p) => p,
                     Err(e) => return ExecResult::failure(2, format!("grep: {e}")),
                 };
@@ -716,7 +718,7 @@ impl Grep {
         // only the first and silently ignored the rest), reusing the
         // filename-prefixing multi-file renderer.
         let file_operands: Vec<String> =
-            match crate::interpreter::values_to_text_sink_named(&args.positional[1..], "a path") {
+            match super::path_operands(&args, 1) {
                 Ok(p) => p,
                 Err(e) => return ExecResult::failure(2, format!("grep: {e}")),
             };
@@ -738,6 +740,11 @@ impl Grep {
                 .await;
         }
 
+        let path_operand = match super::get_path_string(&args, "path", 1) {
+            Ok(path) => path,
+            Err(e) => return ExecResult::failure(2, format!("grep: {e}")),
+        };
+
         // Streaming path: pipe_stdin → pipe_stdout, process line by line.
         // Only for simple grep (no context, no count, no quiet, no files-only,
         // no only-matching). `-U` is never simple: a line-by-line scan cannot
@@ -749,7 +756,7 @@ impl Grep {
         let is_simple = !count_only && !quiet && !files_only && !only_matching
             && !multiline
             && before_context.is_none() && after_context.is_none();
-        let can_stream = args.get_string("path", 1).is_none()
+        let can_stream = path_operand.is_none()
             && is_simple
             && ctx.stdin.is_none()
             && ctx.pipe_stdin.is_some() && ctx.pipe_stdout.is_some();
@@ -766,7 +773,7 @@ impl Grep {
         // The conditions mirror `can_stream` above — simple invocations only.
         // Complex flags (-A/-B/-C context, -c, -q, -l, -o, -U) keep the whole-buffer
         // path below because context lines and multiline matches need the whole input.
-        if let Some(path) = args.get_string("path", 1).filter(|_| is_simple) {
+        if let Some(path) = path_operand.clone().filter(|_| is_simple) {
             let resolved = ctx.resolve_path(&path);
             // Mirror BinaryDetection::quit(b'\x00') for the default binary_mode.
             // The grep-searcher's quit mode stops at the first NUL byte; our
@@ -845,7 +852,7 @@ impl Grep {
         }
 
         // Fallback: whole-buffer path for stdin OR complex flags (-c/-q/-l/-o/-A/-B/-C/-U).
-        let (bytes, filename) = match args.get_string("path", 1) {
+        let (bytes, filename) = match path_operand {
             Some(path) => {
                 let resolved = ctx.resolve_path(&path);
                 match ctx

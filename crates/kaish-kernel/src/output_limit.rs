@@ -647,11 +647,33 @@ pub fn parse_size(s: &str) -> Result<usize, String> {
         (s, 1)
     };
 
+    let digits = num_str.bytes().all(|b| b.is_ascii_digit());
+    if !digits || (num_str.len() > 1 && num_str.starts_with('0')) {
+        return Err(format!(
+            "invalid size '{s}': use a decimal number without a leading zero (try: 65536, 64K, 1M)"
+        ));
+    }
     let num: usize = num_str
         .parse()
-        .map_err(|_| format!("invalid size: {}", s))?;
+        .map_err(|e| format!("invalid size '{s}': {e} (try: 65536, 64K, 1M)"))?;
 
-    Ok(num * multiplier)
+    num.checked_mul(multiplier).ok_or_else(|| {
+        format!("size {s} is too large: the largest size is {} bytes", usize::MAX)
+    })
+}
+
+/// Print a byte count the way [`parse_size`] reads it: `0`, `64K`, `1M`, `1500`.
+pub(crate) fn format_size(bytes: usize) -> String {
+    const MEBIBYTE: usize = 1024 * 1024;
+    if bytes == 0 {
+        "0".to_string()
+    } else if bytes % MEBIBYTE == 0 {
+        format!("{}M", bytes / MEBIBYTE)
+    } else if bytes % 1024 == 0 {
+        format!("{}K", bytes / 1024)
+    } else {
+        bytes.to_string()
+    }
 }
 
 #[cfg(all(test, feature = "localfs"))]
@@ -705,6 +727,16 @@ mod tests {
         assert_eq!(parse_size("65536").unwrap(), 65536);
         assert!(parse_size("").is_err());
         assert!(parse_size("abc").is_err());
+        assert!(parse_size(&format!("{}K", usize::MAX)).is_err());
+        assert_eq!(parse_size(&usize::MAX.to_string()).unwrap(), usize::MAX);
+    }
+
+    #[test]
+    fn test_format_size_reads_back() {
+        for (bytes, text) in [(0, "0"), (1500, "1500"), (64 * 1024, "64K"), (1024 * 1024, "1M")] {
+            assert_eq!(format_size(bytes), text);
+            assert_eq!(parse_size(text).unwrap(), bytes);
+        }
     }
 
     #[test]

@@ -67,11 +67,11 @@ impl Tool for Realpath {
         let mut exit_code = 0i64;
         let mut last_err: Option<String> = None;
 
-        for value in &args.positional {
-            let path_str = match crate::interpreter::value_to_text_sink_named(value, "a path") {
-                Ok(p) => p,
-                Err(e) => return ExecResult::failure(1, format!("realpath: {e}")),
-            };
+        let paths = match super::path_operands(&args, 0) {
+            Ok(paths) => paths,
+            Err(e) => return ExecResult::failure(1, format!("realpath: {e}")),
+        };
+        for path_str in paths {
             let resolved = ctx.resolve_path(&path_str);
 
             // GNU realpath (no -m): every component, including the final

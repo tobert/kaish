@@ -18,6 +18,12 @@ breaking entries are marked **BREAKING**.
 
 - **`kaish-clear` no longer panics inside a loop or under a per-call variable overlay.** It replaced the scope with a one-frame scope, and the frame's owner then popped the root.
 - **Newlines after `&&`, `||`, and `|` continue the command.** Blank lines and comments can precede the next operand. A missing operand raises a parse error, and the interactive shell waits for continued input.
+- **`sleep` refuses `inf`, `NaN`, and out-of-range durations with exit 2.** They panicked. `sleep` now shares the `timeout` parser, so `sleep 500ms` works, `sleep 010` is refused, and `timeout` and `scatter --timeout` accept `1d`.
+- **A list, record, or null path operand is an error.** `rm $null` removed a file named `null`, `cd $list` went to `$HOME`, and `uniq` read stdin. No operand is touched when one is refused. A numeric path such as `0.10` keeps its spelling.
+- **`kaish-output-limit` and `set -o output-limit=` refuse a size that overflows.** `18446744073709551615K` wrapped to a different limit. A leading zero is refused too, and a zero limit prints as `0`, not `0M`.
+- **`ps` refuses operands and invalid process IDs.** `ps pid=1` and `ps -p abc` listed every process as if the filter had matched. Use `ps -a -p 1` or `ps -a -u root`.
+- **`grep --binary` refuses an unknown mode.** It fell back to `quit`. The modes are `quit`, `none`, `text`, and `without-match`.
+- **`kaish -c` and script files stop quietly when the reader of their output closes.** `kaish -c 'cat big' | head -1` panicked; it now exits 141. Any other write error, such as a full disk, is reported with exit 1.
 
 ## [0.20.0] - 2026-12-01
 

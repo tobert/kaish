@@ -209,8 +209,7 @@ impl Tool for Sed {
         // so it takes the same trash snapshot as tee/patch. Editing a stream
         // in place is meaningless, so no operands is a loud error.
         if in_place {
-            let operands = args.positional.get(file_pos..).unwrap_or(&[]);
-            let files: Vec<String> = match crate::interpreter::values_to_text_sink_named(operands, "a path") {
+            let files: Vec<String> = match super::path_operands(&args, file_pos) {
                 Ok(f) => f,
                 Err(e) => return ExecResult::failure(1, format!("sed: {e}")),
             };
