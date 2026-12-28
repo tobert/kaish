@@ -139,7 +139,7 @@ impl Tool for Set {
                 output.push_str("set -o crossmounts\n");
             }
             if let Some(bytes) = ctx.output_limit.max_bytes() {
-                output.push_str(&format!("set -o output-limit={}\n", format_size_for_set(bytes)));
+                output.push_str(&format!("set -o output-limit={}\n", crate::output_limit::format_size(bytes)));
             }
             return ExecResult::with_output(OutputData::text(output.trim_end()));
         }
@@ -254,16 +254,6 @@ impl Tool for Set {
 /// One `set -o` report row. `on`/`off` matches what bash prints.
 fn option_row(name: &str, enabled: bool) -> OutputNode {
     OutputNode::new(name).with_cells(vec![if enabled { "on" } else { "off" }.to_string()])
-}
-
-fn format_size_for_set(bytes: usize) -> String {
-    if bytes % (1024 * 1024) == 0 {
-        format!("{}M", bytes / (1024 * 1024))
-    } else if bytes % 1024 == 0 {
-        format!("{}K", bytes / 1024)
-    } else {
-        bytes.to_string()
-    }
 }
 
 #[cfg(test)]
@@ -517,13 +507,5 @@ mod tests {
         let result = Set.execute(args, &mut ctx).await;
         assert!(result.ok());
         assert!(!result.text_out().contains("output-limit"));
-    }
-
-    #[test]
-    fn test_format_size_for_set() {
-        assert_eq!(format_size_for_set(1024), "1K");
-        assert_eq!(format_size_for_set(8 * 1024), "8K");
-        assert_eq!(format_size_for_set(1024 * 1024), "1M");
-        assert_eq!(format_size_for_set(512), "512");
     }
 }

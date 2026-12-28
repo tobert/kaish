@@ -37,7 +37,7 @@ struct ScatterArgs {
     #[arg(id = "limit", long = "limit")]
     _limit: Option<String>,
 
-    /// Per-worker timeout (30, 5s, 500ms, 2m, 1h). Cancels the worker and kills its external children.
+    /// Per-worker timeout (30, 5s, 500ms, 2m, 1h, 1d). Cancels the worker and kills its external children.
     #[arg(id = "timeout", long = "timeout")]
     _timeout: Option<String>,
 

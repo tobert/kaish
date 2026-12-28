@@ -75,7 +75,7 @@ A pipeline returns its last command's exit code. An aggregate `123` means at lea
 |---|---|---|---|
 | `scatter` | `--as VAR` | `ITEM` | Variable name bound to each worker item |
 | `scatter` | `--limit N` | `8` | Maximum concurrent workers, clamped to `1..=10000` |
-| `scatter` | `--timeout DUR` | none | Per-worker timeout such as `30`, `5s`, `500ms`, `2m`, or `1h` |
+| `scatter` | `--timeout DUR` | none | Per-worker timeout such as `30`, `5s`, `500ms`, `2m`, `1h`, or `1d` |
 | `gather` | `--lines` | off | Emit raw successful outputs, or exit `123` with no text on failure |
 | `gather` | `--json` | off | Emit one JSON array instead of JSONL rows |
 

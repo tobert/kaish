@@ -69,7 +69,7 @@ impl Tool for Tee {
 
         // Resolve every operand to a path once, up front — binary goes loud
         // rather than becoming a file literally named `[binary: N bytes]`.
-        let paths = match crate::interpreter::values_to_text_sink_named(&args.positional, "a path") {
+        let paths = match super::path_operands(&args, 0) {
             Ok(p) => p,
             Err(e) => return ExecResult::failure(1, format!("tee: {e}")),
         };

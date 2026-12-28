@@ -120,7 +120,7 @@ impl Timeout {
                 return ExecResult::failure(
                     2,
                     format!(
-                        "timeout: the duration is a {}, not a time — write 30, 5s, 500ms, 2m, or 1h",
+                        "timeout: the duration is a {}, not a time — write 30, 5s, 500ms, 2m, 1h, or 1d",
                         super::type_of::type_name(other)
                     ),
                 )
@@ -133,7 +133,7 @@ impl Timeout {
                 return ExecResult::failure(
                     2,
                     format!(
-                        "timeout: invalid duration '{}' (try: 30, 5s, 500ms, 2m, 1h)",
+                        "timeout: invalid duration '{}' (try: 30, 5s, 500ms, 2m, 1h, 1d)",
                         duration_str
                     ),
                 )

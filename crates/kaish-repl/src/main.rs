@@ -10,11 +10,12 @@
 //!   kaish script.kai           # Run a script
 
 use std::env;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use kaish_kernel::{pipe_stream_default, PipeReader};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 /// Bridge an open process stdin into the kernel as a **lazy** pipe so a
@@ -74,29 +75,58 @@ fn spawn_stdin_bridge(handle: tokio::runtime::Handle) -> Option<PipeReader> {
     }
 }
 
+/// Exit code when the reader of stdout or stderr went away: 128 + SIGPIPE,
+/// what a shell killed by the closed pipe reports.
+const BROKEN_PIPE: i64 = 141;
+
+/// Print one statement's streams, flushing so an error surfaces here and not
+/// at process exit. The `Err` names the stream.
+fn write_result(
+    result: &kaish_kernel::interpreter::ExecResult,
+) -> std::result::Result<(), (&'static str, std::io::Error)> {
+    // Binary stdout goes out byte-for-byte; `text_out` would lossy-decode it.
+    let text;
+    let stdout_bytes = match result.out_bytes() {
+        Some(bytes) => bytes,
+        None => {
+            text = result.text_out();
+            text.as_bytes()
+        }
+    };
+    if !stdout_bytes.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(stdout_bytes)
+            .and_then(|()| stdout.flush())
+            .map_err(|e| ("stdout", e))?;
+    }
+    if !result.err.is_empty() {
+        std::io::stderr().write_all(result.err.as_bytes()).map_err(|e| ("stderr", e))?;
+    }
+    Ok(())
+}
+
 /// Execute `source` non-interactively, printing each statement's output as it
 /// completes, with a lazily-bridged process stdin (see [`spawn_stdin_bridge`]).
+///
+/// A failed write cancels the rest of the run. A closed reader gives
+/// [`BROKEN_PIPE`]; any other write error is returned.
 fn execute_noninteractive(
     rt: &tokio::runtime::Runtime,
     client: &kaish_client::EmbeddedClient,
     source: &str,
     opts: kaish_kernel::ExecuteOptions,
 ) -> Result<kaish_kernel::interpreter::ExecResult> {
+    let cancel = CancellationToken::new();
+    let opts = opts.with_cancel_token(cancel.clone());
+    let mut write_error = None;
     let mut on_output = |r: &kaish_kernel::interpreter::ExecResult| {
-        // A binary (`Bytes`) result must reach stdout byte-for-byte — printing
-        // `text_out()` would lossy-decode it to U+FFFD and corrupt the stream
-        // (e.g. `printf '\xff' | kaish -c cat`). Text results print as-is.
-        if let Some(bytes) = r.out_bytes() {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(bytes);
-        } else {
-            let text = r.text_out();
-            if !text.is_empty() {
-                print!("{}", text);
-            }
+        if write_error.is_some() {
+            return;
         }
-        if !r.err.is_empty() {
-            eprint!("{}", r.err);
+        if let Err(error) = write_result(r) {
+            write_error = Some(error);
+            cancel.cancel();
         }
     };
     let result = match spawn_stdin_bridge(rt.handle().clone()) {
@@ -108,6 +138,13 @@ fn execute_noninteractive(
         )),
         None => rt.block_on(client.execute_with_options_streaming(source, opts, &mut on_output)),
     };
+    match write_error {
+        None => {}
+        Some((_, error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            return Ok(kaish_kernel::interpreter::ExecResult::success("").with_code(BROKEN_PIPE));
+        }
+        Some((stream, error)) => anyhow::bail!("kaish: cannot write {stream}: {error}"),
+    }
     // No generic context here. `execution failed` named the phase and
     // nothing else, and as the outermost context it became the headline —
     // displacing the one line that says what to fix. The kernel's own

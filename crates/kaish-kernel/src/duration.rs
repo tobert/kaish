@@ -1,7 +1,7 @@
 //! Duration parsing for shell-style time strings.
 //!
-//! Used by the `timeout` builtin and `scatter --timeout` to parse durations
-//! like `30`, `30s`, `500ms`, `5m`, `1h`.
+//! Used by `sleep`, `timeout`, and `scatter --timeout` to parse durations
+//! like `30`, `30s`, `500ms`, `5m`, `1h`, `1d`.
 
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ fn parse_non_neg_f64(num: &str) -> Option<f64> {
     }
 }
 
-/// Parse a duration string: `30` (seconds), `30s`, `500ms`, `5m`, `1h`.
+/// Parse a duration string: `30` (seconds), `30s`, `500ms`, `5m`, `1h`, `1d`.
 ///
 /// Returns `None` for invalid input (negative, leading zero like `010`,
 /// non-finite, unrecognized suffix, non-numeric).
@@ -58,6 +58,10 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
         let hours = parse_non_neg_f64(num)?;
         return Duration::try_from_secs_f64(hours * 3600.0).ok();
     }
+    if let Some(num) = s.strip_suffix('d') {
+        let days = parse_non_neg_f64(num)?;
+        return Duration::try_from_secs_f64(days * 86400.0).ok();
+    }
 
     None
 }
@@ -79,6 +83,8 @@ mod tests {
         assert_eq!(parse_duration("5s"), Some(Duration::from_secs(5)));
         assert_eq!(parse_duration("2m"), Some(Duration::from_secs(120)));
         assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3600)));
+        assert_eq!(parse_duration("0.5h"), Some(Duration::from_secs(1800)));
+        assert_eq!(parse_duration("1d"), Some(Duration::from_secs(86400)));
     }
 
     #[test]
@@ -98,6 +104,8 @@ mod tests {
         assert_eq!(parse_duration("00e5"), None);
         assert_eq!(parse_duration("inf"), None);
         assert_eq!(parse_duration("NaN"), None);
+        assert_eq!(parse_duration("1e300"), None);
+        assert_eq!(parse_duration("1e300d"), None);
         assert_eq!(parse_duration("0e5"), Some(Duration::from_secs(0)));
         assert_eq!(parse_duration("0.5"), Some(Duration::from_secs_f64(0.5)));
         assert_eq!(parse_duration("0ms"), Some(Duration::from_millis(0)));

@@ -116,7 +116,7 @@ impl Tool for Checksum {
         let check_path = match get_path_string(&args, "check", usize::MAX) {
             Ok(Some(p)) => Some(p),
             Ok(None) => parsed.check.clone(),
-            Err(e) => return ExecResult::failure(1, format!("checksum: {e}")),
+            Err(e) => return ExecResult::failure(2, format!("checksum: {e}")),
         };
         if let Some(check_path) = check_path {
             return self.verify_checksums(ctx, &check_path, &algo).await;
@@ -133,7 +133,7 @@ impl Tool for Checksum {
             // bytes for binary input (e.g. `dd if=/dev/urandom | checksum`).
             let input = match ctx.read_stdin_to_bytes().await {
                 Ok(i) => i.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(1, format!("checksum: {e}")),
+                Err(e) => return ExecResult::failure(2, format!("checksum: {e}")),
             };
             // Same chunked `StreamHasher` the file path drives via
             // `read_file_chunked`, with the same per-chunk checkpoint —

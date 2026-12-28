@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use std::collections::HashMap;
 
-use kaish_types::Value;
 use kaish_types::{ExecResult, OutputData, OutputNode};
 use kaish_tool_api::{schema_from_clap, GlobalFlags, Tool, ToolArgs, ToolCtx, ToolEffect, ToolSchema};
 
@@ -19,20 +18,18 @@ struct PsArgs {
     #[arg(short = 'a', long = "all")]
     all: bool,
 
-    /// Filter to specific PID.
+    /// Show only this process ID. Add `-a` for another user's process.
     #[arg(short = 'p', long = "pid")]
     pid: Option<String>,
 
-    /// Filter by username.
+    /// Show only this user's processes. Add `-a` for another user.
     #[arg(short = 'u', long = "user")]
     user: Option<String>,
 
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// Ignored — `ps` takes no operands; filter with `-p` or `-u`.
-    // clap needs a positional to bind the `--`-terminated tail that
-    // `to_argv()` always emits.
+    /// Refused: `ps` takes no operands. Filter with `-p` or `-u`.
     #[arg(hide = true)]
     rest: Vec<String>,
 }
@@ -70,8 +67,8 @@ impl Tool for Ps {
             [
                 ("Current user's processes", "ps"),
                 ("All processes", "ps -a"),
-                ("Specific PID", "ps pid=1234 -a"),
-                ("Filter by user", "ps user=root -a"),
+                ("Specific PID", "ps -a -p 1234"),
+                ("Filter by user", "ps -a -u root"),
                 ("JSON output", "ps --json"),
                 ("All processes as JSON", "ps -a --json"),
                 ("JSON with jq", "ps -a --json | jq '.[].command'"),
@@ -97,15 +94,20 @@ impl Tool for Ps {
 
         let show_all = parsed.all;
 
-        let filter_pid = args
-            .get("pid", usize::MAX)
-            .and_then(|v| match v {
-                Value::Int(i) => Some(*i as i32),
-                Value::String(s) => s.parse().ok(),
-                _ => None,
-            });
-
-        let filter_user = args.get_string("user", usize::MAX);
+        if let Some(operand) = parsed.rest.first() {
+            return ExecResult::failure(
+                2,
+                format!(
+                    "ps: unexpected operand '{operand}': use -a for all processes, \
+                     -p PID or -u USER to filter"
+                ),
+            );
+        }
+        let filter_pid = match parsed.pid.as_deref().map(parse_pid).transpose() {
+            Ok(pid) => pid,
+            Err(e) => return ExecResult::failure(2, format!("ps: {e}")),
+        };
+        let filter_user = parsed.user;
 
         // Get current UID for filtering (from /proc/self/status)
         let current_uid = get_current_uid();
@@ -220,6 +222,15 @@ impl Tool for Ps {
 
         format_table(&processes)
     }
+}
+
+/// Parse a process ID: decimal digits without a leading zero.
+fn parse_pid(text: &str) -> Result<i32, String> {
+    let digits = !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
+    text.parse()
+        .ok()
+        .filter(|_| digits)
+        .ok_or_else(|| format!("invalid process ID '{text}': use a number from 1 to 2147483647 without leading zeros"))
 }
 
 /// Get current user's UID by reading /proc/self/status.

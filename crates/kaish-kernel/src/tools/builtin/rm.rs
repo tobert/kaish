@@ -145,11 +145,11 @@ impl Tool for Rm {
             action: RmAction,
         }
         let mut decisions: Vec<Decision> = Vec::with_capacity(args.positional.len());
-        for value in &args.positional {
-            let path = match crate::interpreter::value_to_text_sink_named(value, "a path") {
-                Ok(p) => p,
-                Err(e) => return ExecResult::failure(1, format!("rm: {e}")),
-            };
+        let paths = match super::path_operands(&args, 0) {
+            Ok(paths) => paths,
+            Err(e) => return ExecResult::failure(1, format!("rm: {e}")),
+        };
+        for path in paths {
             let resolved = ctx.resolve_path(&path);
             // lstat, never stat: classify the link itself, so a symlink-to-dir
             // is treated as a (non-dir) symlink rather than its target. This is

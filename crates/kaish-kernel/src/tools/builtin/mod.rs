@@ -277,31 +277,54 @@ pub(crate) fn with_operand_errors(
     result
 }
 
-/// Read a path-typed positional/named arg as a string, going LOUD on a
-/// `Value::Bytes` operand rather than `ToolArgs::get_string`'s silent `None`
-/// (that method lives in the `kaish-types` leaf crate, which has no
-/// `EvalError`/rich-error machinery to report *why* it returned nothing, so it
-/// just treats any non-scalar-text value as absent).
+/// Read a path or command-name argument as text, spelled as it was written.
 ///
-/// A caller reading `get_string` for a *path* generally treats `None` as
-/// "operand missing" and either errors or falls back to some other input
-/// (stdin, `$HOME`, …) — exactly the silent-wrong-source shape GH #93 item 1
-/// is about, just reached through `get_string`'s catch-all instead of
-/// `value_to_string`'s placeholder. `Ok(None)` here means genuinely absent;
-/// `Err` means it was present and binary.
+/// `Ok(None)` means the argument is absent. A list, record, null, or binary
+/// value is an `Err`: a caller treats absent as "use stdin" or "use $HOME",
+/// so reporting one of those as absent reads the wrong input.
 pub(crate) fn get_path_string(
     args: &super::ToolArgs,
     name: &str,
     positional_index: usize,
 ) -> Result<Option<String>, String> {
+    let Some(value) = args.get(name, positional_index) else {
+        return Ok(None);
+    };
+    // `args.get` prefers the named value, so the spelling must too.
+    let raw = if args.named.contains_key(name) {
+        args.named_raw.get(name)
+    } else {
+        args.positional_raw.get(&positional_index)
+    };
+    path_text(value, raw).map(Some)
+}
+
+/// The path a value names, or an error for a list, a record, null, or binary
+/// data. `raw` is the source spelling of a number, so `0.10` stays `0.10`.
+pub(crate) fn path_text(value: &crate::ast::Value, raw: Option<&String>) -> Result<String, String> {
     use crate::ast::Value;
-    match args.get(name, positional_index) {
-        Some(v @ Value::Bytes(_)) => match crate::interpreter::value_to_text_sink_named(v, "a path") {
-            Ok(s) => Ok(Some(s)),
-            Err(e) => Err(e.to_string()),
-        },
-        _ => Ok(args.get_string(name, positional_index)),
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Int(number) => Ok(raw.cloned().unwrap_or_else(|| number.to_string())),
+        Value::Float(number) => Ok(raw.cloned().unwrap_or_else(|| number.to_string())),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        Value::Bytes(_) => crate::interpreter::value_to_text_sink_named(value, "a path")
+            .map_err(|e| e.to_string()),
+        Value::Json(_) => Err(crate::interpreter::structured_boundary_error("a path", value)
+            .unwrap_or_else(|| "cannot use this value as a path".to_string())),
+        Value::Null => Err("cannot use null as a path".to_string()),
     }
+}
+
+/// Every positional from `first` on, as a path. One bad operand refuses the
+/// whole list, before the caller touches any of them.
+pub(crate) fn path_operands(args: &super::ToolArgs, first: usize) -> Result<Vec<String>, String> {
+    args.positional
+        .iter()
+        .enumerate()
+        .skip(first)
+        .map(|(index, value)| path_text(value, args.positional_raw.get(&index)))
+        .collect()
 }
 
 /// Refuse to let `ls`/`find`/`glob` report a name containing a newline as

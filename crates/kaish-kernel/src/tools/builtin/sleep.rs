@@ -2,9 +2,8 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::time::Duration;
 
-use crate::ast::Value;
+use crate::duration::parse_duration;
 use crate::interpreter::ExecResult;
 use crate::tools::{exec_context, schema_from_clap, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
@@ -18,7 +17,7 @@ struct SleepArgs {
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// Duration to sleep (e.g. `5`, `5s`, `2m`, `1h`).
+    /// Duration to sleep in seconds, or with a unit: `500ms`, `5s`, `2m`, `1h`, `1d`.
     duration: Vec<String>,
 }
 
@@ -36,6 +35,7 @@ impl Tool for Sleep {
             [
                 ("Sleep for 1 second", "sleep 1"),
                 ("Sleep for half a second", "sleep 0.5"),
+                ("Sleep for two minutes", "sleep 2m"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)
@@ -55,21 +55,25 @@ impl Tool for Sleep {
         };
         parsed.global.apply(ctx);
 
-        let seconds = match args.get_positional(0) {
-            Some(Value::Int(i)) => *i as f64,
-            Some(Value::Float(f)) => *f,
-            Some(Value::String(s)) => match parse_duration(s) {
-                Ok(d) => d,
-                Err(e) => return ExecResult::failure(2, format!("sleep: {}", e)),
-            },
-            _ => return ExecResult::failure(2, "sleep: missing seconds argument"),
+        let Some(text) = args.positional_text(0) else {
+            return ExecResult::failure(2, "sleep: missing duration (try: 5, 500ms, 5s, 2m, 1h, 1d)");
+        };
+        if args.positional.len() > 1 {
+            return ExecResult::failure(
+                2,
+                format!("sleep: takes one duration, got {}", args.positional.len()),
+            );
+        }
+        let Some(duration) = parse_duration(&text) else {
+            return ExecResult::failure(
+                2,
+                format!(
+                    "sleep: invalid duration '{text}': use a non-negative number of seconds, \
+                     or a unit (try: 5, 500ms, 5s, 2m, 1h, 1d)"
+                ),
+            );
         };
 
-        if seconds < 0.0 {
-            return ExecResult::failure(2, "sleep: invalid time interval");
-        }
-
-        let duration = Duration::from_secs_f64(seconds);
         // Honor ctx.cancel so request_timeout / Kernel::cancel() interrupt
         // a long sleep at sub-statement granularity. Returning 130 matches
         // the convention used by the kernel's own cancellation checkpoints.
@@ -80,38 +84,14 @@ impl Tool for Sleep {
     }
 }
 
-/// Parse duration string with optional suffix (s, m, h, d).
-fn parse_duration(s: &str) -> Result<f64, String> {
-    let s = s.trim();
-    if s.is_empty() {
-        return Err("missing operand".to_string());
-    }
-
-    // Check for suffix
-    let (num_str, multiplier) = if let Some(rest) = s.strip_suffix('s') {
-        (rest, 1.0)
-    } else if let Some(rest) = s.strip_suffix('m') {
-        (rest, 60.0)
-    } else if let Some(rest) = s.strip_suffix('h') {
-        (rest, 3600.0)
-    } else if let Some(rest) = s.strip_suffix('d') {
-        (rest, 86400.0)
-    } else {
-        (s, 1.0)
-    };
-
-    num_str
-        .parse::<f64>()
-        .map(|n| n * multiplier)
-        .map_err(|_| format!("invalid time interval '{}'", s))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Value;
     use crate::tools::ExecContext;
     use crate::vfs::{MemoryFs, VfsRouter};
     use std::sync::Arc;
+    use std::time::Duration;
     use kaish_types::clock::Instant;
 
     fn make_ctx() -> ExecContext {
@@ -190,16 +170,5 @@ mod tests {
         let mut ctx = make_ctx();
         let result = Sleep.execute(ToolArgs::new(), &mut ctx).await;
         assert!(!result.ok());
-    }
-
-    #[test]
-    fn test_parse_duration() {
-        assert!((parse_duration("1").unwrap() - 1.0).abs() < f64::EPSILON);
-        assert!((parse_duration("1.5").unwrap() - 1.5).abs() < f64::EPSILON);
-        assert!((parse_duration("1s").unwrap() - 1.0).abs() < f64::EPSILON);
-        assert!((parse_duration("1m").unwrap() - 60.0).abs() < f64::EPSILON);
-        assert!((parse_duration("1h").unwrap() - 3600.0).abs() < f64::EPSILON);
-        assert!((parse_duration("0.5h").unwrap() - 1800.0).abs() < f64::EPSILON);
-        assert!(parse_duration("abc").is_err());
     }
 }

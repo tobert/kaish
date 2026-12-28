@@ -84,12 +84,10 @@ impl Tool for KaishVfs {
             "status" => cmd_status(ctx).await,
             "diff" => {
                 // Remaining positional args after "diff" are path filters
-                let path_args: Vec<String> = args.positional.iter().skip(1)
-                    .filter_map(|v| match v {
-                        crate::ast::Value::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                let path_args = match super::path_operands(&args, 1) {
+                    Ok(paths) => paths,
+                    Err(e) => return ExecResult::failure(2, format!("kaish-vfs diff: {e}")),
+                };
                 cmd_diff(&path_args, ctx).await
             }
             "commit" => cmd_commit(ctx).await,
@@ -97,13 +95,13 @@ impl Tool for KaishVfs {
                 // Error loudly on extra positionals — reset takes at most one path.
                 // (diff accepts multiple path filters, but reset's semantics are
                 // per-path; silently ignoring extra args would violate fail-loud.)
-                let extra: Vec<String> = args.positional.iter().skip(2)
-                    .filter_map(|v| match v {
-                        crate::ast::Value::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                if !extra.is_empty() {
+                let paths = match super::path_operands(&args, 1) {
+                    Ok(paths) => paths,
+                    Err(e) => return ExecResult::failure(2, format!("kaish-vfs reset: {e}")),
+                };
+                if let [_, extra @ ..] = paths.as_slice()
+                    && !extra.is_empty()
+                {
                     return ExecResult::failure(2, format!(
                         "kaish-vfs reset: too many arguments ({}); \
                          reset takes at most one path — run reset multiple times \
@@ -111,8 +109,7 @@ impl Tool for KaishVfs {
                         extra.join(", ")
                     ));
                 }
-                let path_arg = args.get_string("", 1);
-                cmd_reset(path_arg.as_deref(), ctx).await
+                cmd_reset(paths.first().map(String::as_str), ctx).await
             }
             other => ExecResult::failure(2, format!(
                 "kaish-vfs: unknown subcommand '{}' (try: status, diff, commit, reset)",
