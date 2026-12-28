@@ -337,80 +337,53 @@ fn descend<'a>(
     }
 }
 
-/// Apply one classified step during a **write** walk's intermediate hops:
-/// descend mutably, requiring the child to already exist — no
-/// autovivification. Bounds/shape were already checked by `resolve_step`;
-/// this only adds the "must already exist" policy that only a write walk
-/// needs (a read's `descend` also requires existence for `Key`, but a write's
-/// *final* hop diverges — see `apply_leaf_write`). A `Slice` step can never
-/// be part of a valid lvalue path (mutating through a detached slice copy
-/// wouldn't write back), so it is always a loud `Shape` error here,
-/// intermediate or not.
-fn descend_mut<'a>(
-    current: &'a mut serde_json::Value,
-    step: Step,
+/// The existing child one classified step names, for a **write** walk's
+/// intermediate hops: no autovivification. Bounds and shape were already
+/// checked by `resolve_step`; this adds the "must already exist" rule for a
+/// key. A `Slice` is always a `Shape` error, because a slice is a detached
+/// copy that a write could not reach.
+fn existing_child<'a>(
+    current: &'a serde_json::Value,
+    step: &Step,
     path: &str,
-) -> Result<&'a mut serde_json::Value, PathError> {
+) -> Result<&'a serde_json::Value, PathError> {
     match step {
-        Step::Slice(..) => Err(PathError::Shape(format!(
-            "${{{path}[..]}}: slice lvalues are not supported — index or key paths only"
-        ))),
-        Step::Index(i) => {
-            let Some(arr) = current.as_array_mut() else {
-                unreachable!("index classified against an array")
-            };
-            Ok(&mut arr[i])
-        }
-        Step::Key(k) => {
-            let Some(map) = current.as_object_mut() else {
-                unreachable!("key classified against an object")
-            };
-            match map.get_mut(&k) {
-                Some(child) => Ok(child),
-                None => Err(PathError::Absence(format!(
-                    "${{{path}[{k}]}}: no such key — no autovivification, create it first (e.g. `{path}[{k}]={{}}`)"
-                ))),
-            }
-        }
+        Step::Slice(..) => Err(slice_lvalue_error(path)),
+        Step::Index(i) => Ok(&current[*i]),
+        Step::Key(k) => current.get(k).ok_or_else(|| {
+            PathError::Absence(format!(
+                "${{{path}[{k}]}}: no such key — no autovivification, create it first (e.g. `{path}[{k}]={{}}`)"
+            ))
+        }),
     }
 }
 
-/// Apply the classified **final** step of a write walk: a record key inserts
-/// or updates (the one thing a path-set may create), a list index updates
-/// in-bounds (already validated by `resolve_step`'s `classify_index` — an
-/// out-of-bounds index is an `Absence` error before this is ever reached),
-/// and a slice is a loud `Shape` error (no slice lvalues — `push` grows
-/// lists).
-fn apply_leaf_write(
-    current: &mut serde_json::Value,
-    step: Step,
-    value: serde_json::Value,
-    path: &str,
-) -> Result<(), PathError> {
-    match step {
-        Step::Slice(..) => Err(PathError::Shape(format!(
-            "${{{path}[..]}}: slice lvalues are not supported — index or key paths only"
-        ))),
-        Step::Index(i) => {
-            let Some(arr) = current.as_array_mut() else {
-                unreachable!("index classified against an array")
-            };
-            arr[i] = value;
-            Ok(())
-        }
-        Step::Key(k) => {
-            let Some(map) = current.as_object_mut() else {
-                unreachable!("key classified against an object")
-            };
-            map.insert(k, value);
-            Ok(())
-        }
+fn slice_lvalue_error(path: &str) -> PathError {
+    PathError::Shape(format!(
+        "${{{path}[..]}}: slice lvalues are not supported — index or key paths only"
+    ))
+}
+
+/// Follow steps that [`Scope::resolve_lvalue`] already checked against this
+/// same value.
+fn follow_mut<'a>(mut current: &'a mut serde_json::Value, steps: &[Step]) -> &'a mut serde_json::Value {
+    for step in steps {
+        let child = match step {
+            Step::Index(i) => current.get_mut(*i),
+            Step::Key(k) => current.get_mut(k),
+            Step::Slice(..) => None,
+        };
+        let Some(child) = child else {
+            unreachable!("the path was resolved against this value")
+        };
+        current = child;
     }
+    current
 }
 
 /// Render a mid-walk `PathError` for `push`'s error text. `Absence`/`Shape`
 /// already carry a ready-to-display `${…}` message from `resolve_step`/
-/// `descend_mut` (shared with `walk_write`); only `UndefinedRoot` needs
+/// `existing_child` (shared with `walk_write`); only `UndefinedRoot` needs
 /// `push`-flavored wording here — it fires for an unset `$k` dynamic
 /// subscript mid-path, not the root itself (`walk_append` checks the root
 /// exists before ever starting the walk).
@@ -424,31 +397,36 @@ fn push_path_error_message(err: PathError, root_name: &str) -> String {
     }
 }
 
+/// One frame's variables. Values are shared so that copying a frame does not
+/// copy the lists and records in it.
+type Frame = HashMap<String, Arc<Value>>;
+
+const PIPESTATUS: &str = "PIPESTATUS";
+
 /// Variable scope with nested frames and last-result tracking.
 ///
 /// Variables are looked up from innermost to outermost frame.
 /// The `?` variable always refers to the last command result.
 ///
-/// The `frames` field is wrapped in `Arc` for copy-on-write (COW) semantics.
-/// Cloning a Scope is O(1) — just bumps the Arc refcount. Mutations use
-/// `Arc::make_mut` to clone the inner data only when shared. This matters
-/// because `execute_pipeline` snapshots the scope into ExecContext (clone)
-/// and syncs it back (clone) on every command.
+/// Every command copies the scope into its `ExecContext` and back, so a clone
+/// shares everything that can be large and a write copies only what it
+/// touches: one frame's table, and one value. Both are copied only while
+/// another clone still holds them.
 #[derive(Debug, Clone)]
 pub struct Scope {
     /// Stack of variable frames. Last element is the innermost scope.
-    /// Wrapped in Arc for copy-on-write: clone is O(1), mutation clones on demand.
-    frames: Arc<Vec<HashMap<String, Value>>>,
+    frames: Arc<Vec<Arc<Frame>>>,
+    /// The root frame's `PIPESTATUS`, which is never in the frame itself.
+    /// Every command writes it, and a write to a shared frame copies the
+    /// whole table.
+    pipestatus: Option<Arc<Value>>,
     /// Variables marked for export to child processes.
-    exported: HashSet<String>,
+    exported: Arc<HashSet<String>>,
     /// The result of the last command execution.
     ///
-    /// Boxed: `Scope` is cloned/held by value at every recursion level (the
-    /// dispatch snapshot, the command-subst save/restore), and an inline
-    /// `ExecResult` made `Scope` ~half again as large in each of those copies
-    /// (GH #48, item 5). The box is reused in place by `set_last_result`, so the
-    /// steady state is one allocation per `Scope`, not one per update.
-    last_result: Box<ExecResult>,
+    /// Shared, not inline: it holds the command's whole output, and an inline
+    /// `ExecResult` also makes every recursion level's `Scope` larger.
+    last_result: Arc<ExecResult>,
     /// Exit code of the last command substitution performed, noted as each
     /// substitution completes. An assignment with no command name takes this
     /// as its own status (or 0 when `None`) — bash's rule, re-probed: the
@@ -459,7 +437,7 @@ pub struct Scope {
     /// Script or tool name ($0).
     script_name: String,
     /// Positional arguments ($1-$9, $@, $#).
-    positional: Vec<String>,
+    positional: Arc<Vec<String>>,
     /// Error exit mode (set -e): exit on any command failure.
     error_exit: bool,
     /// Counter for temporarily suppressing errexit (e.g. inside && / || left side).
@@ -495,12 +473,13 @@ impl Scope {
     /// during construction to assign the real session identifier.
     pub fn new() -> Self {
         Self {
-            frames: Arc::new(vec![HashMap::new()]),
-            exported: HashSet::new(),
-            last_result: Box::new(ExecResult::default()),
+            frames: Arc::new(vec![Arc::default()]),
+            pipestatus: None,
+            exported: Arc::default(),
+            last_result: Arc::default(),
             last_cmdsubst_code: None,
             script_name: String::new(),
-            positional: Vec::new(),
+            positional: Arc::default(),
             error_exit: false,
             errexit_suppressed: 0,
             show_ast: false,
@@ -531,7 +510,7 @@ impl Scope {
     /// reason. `$$` and the trash settings are not session variables.
     pub fn reset_session(&mut self) {
         *self = Self {
-            frames: Arc::new(vec![HashMap::new(); self.frames.len()]),
+            frames: Arc::new(vec![Arc::default(); self.frames.len()]),
             errexit_suppressed: self.errexit_suppressed,
             pid: self.pid,
             trash_enabled: self.trash_enabled,
@@ -542,7 +521,7 @@ impl Scope {
 
     /// Push a new scope frame (for entering a loop, tool call, etc.)
     pub fn push_frame(&mut self) {
-        Arc::make_mut(&mut self.frames).push(HashMap::new());
+        Arc::make_mut(&mut self.frames).push(Arc::default());
     }
 
     /// Pop the innermost scope frame.
@@ -567,9 +546,7 @@ impl Scope {
     /// `initial_vars` — without each having to remember.
     pub fn set(&mut self, name: impl Into<String>, value: Value) {
         let name = crate::ast::normalize_name(name.into());
-        if let Some(frame) = Arc::make_mut(&mut self.frames).last_mut() {
-            frame.insert(name, value);
-        }
+        self.insert_into_frame(self.frames.len() - 1, name, value);
     }
 
     /// Set a variable with global semantics (shell default).
@@ -580,18 +557,23 @@ impl Scope {
     pub fn set_global(&mut self, name: impl Into<String>, value: Value) {
         let name = crate::ast::normalize_name(name.into());
 
-        // Search from innermost to outermost to find existing variable
-        let frames = Arc::make_mut(&mut self.frames);
-        for frame in frames.iter_mut().rev() {
-            if let std::collections::hash_map::Entry::Occupied(mut e) = frame.entry(name.clone()) {
-                e.insert(value);
-                return;
-            }
-        }
+        let index = self.frame_holding(&name).unwrap_or(0);
+        self.insert_into_frame(index, name, value);
+    }
 
-        // Variable doesn't exist - create in root frame (index 0)
-        if let Some(frame) = frames.first_mut() {
-            frame.insert(name, value);
+    /// The innermost frame with a variable of this (normalized) name. The root
+    /// frame's `PIPESTATUS` is not found here, and 0 is still its answer.
+    fn frame_holding(&self, name: &str) -> Option<usize> {
+        self.frames.iter().rposition(|frame| frame.contains_key(name))
+    }
+
+    /// The only writer of a frame's table, so `PIPESTATUS` stays out of the root.
+    fn insert_into_frame(&mut self, index: usize, name: String, value: Value) {
+        let value = Arc::new(value);
+        if index == 0 && name == PIPESTATUS {
+            self.pipestatus = Some(value);
+        } else {
+            Arc::make_mut(&mut Arc::make_mut(&mut self.frames)[index]).insert(name, value);
         }
     }
 
@@ -609,7 +591,21 @@ impl Scope {
                 return Some(value);
             }
         }
-        None
+        if name == PIPESTATUS { self.pipestatus.as_deref() } else { None }
+    }
+
+    /// A variable's value, for changing in place. It is copied first when
+    /// another clone of the scope still holds it.
+    fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        let name = crate::ast::normalize_name(name.to_string());
+        let value = match self.frame_holding(&name) {
+            Some(index) => {
+                Arc::make_mut(&mut Arc::make_mut(&mut self.frames)[index]).get_mut(&name)
+            }
+            None if name == PIPESTATUS => self.pipestatus.as_mut(),
+            None => None,
+        };
+        value.map(Arc::make_mut)
     }
 
     /// Remove a variable, searching from innermost to outermost frame.
@@ -623,18 +619,19 @@ impl Scope {
             normalized = crate::ast::normalize_name(name.to_string());
             normalized.as_str()
         };
-        for frame in Arc::make_mut(&mut self.frames).iter_mut().rev() {
-            if let Some(value) = frame.remove(name) {
-                return Some(value);
+        let removed = match self.frame_holding(name) {
+            Some(index) => {
+                Arc::make_mut(&mut Arc::make_mut(&mut self.frames)[index]).remove(name)
             }
-        }
-        None
+            None if name == PIPESTATUS => self.pipestatus.take(),
+            None => None,
+        };
+        removed.map(Arc::unwrap_or_clone)
     }
 
     /// Set the last command result (accessible via `$?`).
     pub fn set_last_result(&mut self, result: ExecResult) {
-        // Write through the existing box rather than reallocating one.
-        *self.last_result = result;
+        self.last_result = Arc::new(result);
     }
 
     /// Get the last command result.
@@ -666,14 +663,14 @@ impl Scope {
     /// The script_name becomes $0, and args become $1, $2, etc.
     pub fn set_positional(&mut self, script_name: impl Into<String>, args: Vec<String>) {
         self.script_name = script_name.into();
-        self.positional = args;
+        self.positional = Arc::new(args);
     }
 
     /// Save current positional parameters for later restoration.
     ///
     /// Returns (script_name, args) tuple that can be passed to set_positional.
     pub fn save_positional(&self) -> (String, Vec<String>) {
-        (self.script_name.clone(), self.positional.clone())
+        (self.script_name.clone(), self.positional.to_vec())
     }
 
     /// Get a positional parameter by index ($0-$9).
@@ -766,7 +763,7 @@ impl Scope {
         let list = serde_json::Value::Array(
             codes.iter().map(|c| serde_json::Value::from(*c)).collect(),
         );
-        self.set_global("PIPESTATUS", Value::Json(list));
+        self.set_global(PIPESTATUS, Value::Json(list));
     }
 
     /// The rightmost non-zero code in `PIPESTATUS`, or `None` when every
@@ -777,7 +774,7 @@ impl Scope {
     /// left-to-right is the easy mistake, and it is wrong on exactly the input
     /// that proves a pipeline can fail more than once.
     pub fn pipestatus_rightmost_failure(&self) -> Option<i64> {
-        let Some(Value::Json(serde_json::Value::Array(codes))) = self.get("PIPESTATUS") else {
+        let Some(Value::Json(serde_json::Value::Array(codes))) = self.get(PIPESTATUS) else {
             return None;
         };
         codes
@@ -831,7 +828,10 @@ impl Scope {
     ///
     /// The variable doesn't need to exist yet; it will be exported when set.
     pub fn export(&mut self, name: impl Into<String>) {
-        self.exported.insert(name.into());
+        let name = name.into();
+        if !self.exported.contains(&name) {
+            Arc::make_mut(&mut self.exported).insert(name);
+        }
     }
 
     /// Check if a variable is marked for export.
@@ -864,7 +864,9 @@ impl Scope {
 
     /// Unmark a variable from export.
     pub fn unexport(&mut self, name: &str) {
-        self.exported.remove(name);
+        if self.exported.contains(name) {
+            Arc::make_mut(&mut self.exported).remove(name);
+        }
     }
 
     /// Get all exported variables with their values.
@@ -872,7 +874,7 @@ impl Scope {
     /// Only returns variables that exist and are marked for export.
     pub fn exported_vars(&self) -> Vec<(String, Value)> {
         let mut result = Vec::new();
-        for name in &self.exported {
+        for name in self.exported.iter() {
             if let Some(value) = self.get(name) {
                 result.push((name.clone(), value.clone()));
             }
@@ -981,16 +983,16 @@ impl Scope {
     /// Shares `resolve_step` with [`resolve_path`](Self::resolve_path) so
     /// classification (bounds, shape) never drifts between read and write.
     /// The walk itself diverges at the leaf: every intermediate hop requires
-    /// the child to already exist (`descend_mut` — **no autovivification**),
-    /// while the final hop may insert a new record key (`apply_leaf_write`) —
+    /// the child to already exist (`existing_child` — **no autovivification**),
+    /// while the final hop may insert a new record key —
     /// the ONLY thing a path-set may create. A list index write is in-bounds
     /// update only (`resolve_step`'s `classify_index` already turns an
     /// out-of-bounds index into a loud `Absence`); `push` is how lists grow.
     /// A slice lvalue (`xs[0:2]=…`) is always a `Shape` error.
     ///
     /// The root must already be defined (`UndefinedRoot`) and be a collection
-    /// (`Shape` for a scalar root) — same rule as a read. On success the
-    /// mutated root replaces the old value via `set_global`. A bracket-path
+    /// (`Shape` for a scalar root) — same rule as a read. The whole path is
+    /// resolved before anything changes, so an error leaves the value alone. A bracket-path
     /// write updates the variable wherever it lives and ignores `local`,
     /// because it mutates an existing binding instead of creating one. See
     /// `docs/LANGUAGE.md`, "Assignment — bracket-path lvalues".
@@ -1003,14 +1005,11 @@ impl Scope {
             .get(root_name)
             .ok_or_else(|| PathError::UndefinedRoot(root_name.clone()))?;
 
-        let mut root_json = match root {
-            Value::Json(j) => j.clone(),
-            other => {
-                return Err(PathError::Shape(format!(
-                    "${{{root_name}…}}: cannot subscript {} — it is not a collection",
-                    type_name(other)
-                )))
-            }
+        let Value::Json(root) = root else {
+            return Err(PathError::Shape(format!(
+                "${{{root_name}…}}: cannot subscript {} — it is not a collection",
+                type_name(root)
+            )));
         };
 
         let subscripts = &path.segments[1..];
@@ -1023,19 +1022,50 @@ impl Scope {
             )));
         };
 
-        let mut current = &mut root_json;
-        let mut prefix = root_name.clone();
-        for seg in intermediates {
-            let step = resolve_step(current, seg, self, &prefix)?;
-            current = descend_mut(current, step, &prefix)?;
-            prefix.push_str(&render_segment(seg));
+        let (steps, container, prefix) = self.resolve_lvalue(root_name, root, intermediates)?;
+        let leaf = resolve_step(container, last, self, &prefix)?;
+        if matches!(leaf, Step::Slice(..)) {
+            return Err(slice_lvalue_error(&prefix));
         }
 
-        let step = resolve_step(current, last, self, &prefix)?;
-        apply_leaf_write(current, step, value_to_json(&value), &prefix)?;
-
-        self.set_global(root_name.clone(), Value::Json(root_json));
+        let container = follow_mut(self.json_mut(root_name), &steps);
+        let value = value_to_json(&value);
+        match (leaf, container) {
+            (Step::Index(i), serde_json::Value::Array(list)) => list[i] = value,
+            (Step::Key(k), serde_json::Value::Object(record)) => {
+                record.insert(k, value);
+            }
+            _ => unreachable!("the leaf was classified against this container"),
+        }
         Ok(())
+    }
+
+    /// Resolve subscripts that must all exist already, without changing
+    /// anything. Returns the steps, the value they reach, and its spelling.
+    fn resolve_lvalue<'a>(
+        &self,
+        root_name: &str,
+        root: &'a serde_json::Value,
+        subscripts: &[VarSegment],
+    ) -> Result<(Vec<Step>, &'a serde_json::Value, String), PathError> {
+        let mut current = root;
+        let mut prefix = root_name.to_string();
+        let mut steps = Vec::with_capacity(subscripts.len());
+        for segment in subscripts {
+            let step = resolve_step(current, segment, self, &prefix)?;
+            current = existing_child(current, &step, &prefix)?;
+            prefix.push_str(&render_segment(segment));
+            steps.push(step);
+        }
+        Ok((steps, current, prefix))
+    }
+
+    /// The collection in a variable the caller has just read as one.
+    fn json_mut(&mut self, name: &str) -> &mut serde_json::Value {
+        match self.get_mut(name) {
+            Some(Value::Json(json)) => json,
+            _ => unreachable!("`{name}` was read as a collection"),
+        }
     }
 
     /// Append value(s) to a list variable, in place: a top-level bareword
@@ -1046,63 +1076,44 @@ impl Scope {
     /// non-list leaf, or a missing intermediate hop is a loud error, never a
     /// silent create or autoviv. See `docs/LANGUAGE.md`, "Assignment —
     /// bracket-path lvalues + `push`". Intermediate hops share `walk_write`'s
-    /// `resolve_step`/`descend_mut`, so a `push` path and an assignment path
+    /// `resolve_lvalue`, so a `push` path and an assignment path
     /// classify identically. Only the final hop differs: it appends instead
     /// of replacing.
     pub fn walk_append(&mut self, path: &VarPath, values: Vec<Value>) -> Result<(), String> {
         let Some(VarSegment::Field(root_name)) = path.segments.first() else {
             return Err("push: target has no root".to_string());
         };
-        let root_name = root_name.clone();
         let current = self
-            .get(&root_name)
-            .ok_or_else(|| format!("push: {root_name} is not defined"))?
-            .clone();
+            .get(root_name)
+            .ok_or_else(|| format!("push: {root_name} is not defined"))?;
 
         let subscripts = &path.segments[1..];
-        if subscripts.is_empty() {
-            if !matches!(current, Value::Json(serde_json::Value::Array(_))) {
-                return Err(format!("push: {root_name} is not a list ({})", type_name(&current)));
+        let root = match current {
+            Value::Json(json) => json,
+            other if subscripts.is_empty() => {
+                return Err(format!("push: {root_name} is not a list ({})", type_name(other)))
             }
-            let Value::Json(serde_json::Value::Array(mut arr)) = current else {
-                unreachable!("checked above")
-            };
-            arr.extend(values.iter().map(value_to_json));
-            self.set_global(root_name, Value::Json(serde_json::Value::Array(arr)));
-            return Ok(());
-        }
-
-        let mut root_json = match current {
-            Value::Json(j) => j,
             other => {
                 return Err(format!(
                     "push: {root_name}…: cannot subscript {} — it is not a collection",
-                    type_name(&other)
+                    type_name(other)
                 ))
             }
         };
-
-        // Walk every subscript — including the last — with the shared
-        // no-autoviv intermediate walker: the container the values append
-        // into must already exist, matching `walk_write`'s policy.
-        let mut cur = &mut root_json;
-        let mut prefix = root_name.clone();
-        for seg in subscripts {
-            let step = resolve_step(cur, seg, self, &prefix)
-                .map_err(|e| push_path_error_message(e, &root_name))?;
-            cur = descend_mut(cur, step, &prefix)
-                .map_err(|e| push_path_error_message(e, &root_name))?;
-            prefix.push_str(&render_segment(seg));
-        }
-
-        let serde_json::Value::Array(arr) = cur else {
+        let (steps, target, prefix) = self
+            .resolve_lvalue(root_name, root, subscripts)
+            .map_err(|e| push_path_error_message(e, root_name))?;
+        if !target.is_array() {
             return Err(format!(
                 "push: {prefix} is not a list ({})",
-                type_name(&json_to_value_no_envelope(cur.clone()))
+                type_name(&json_to_value_no_envelope(target.clone()))
             ));
+        }
+
+        let serde_json::Value::Array(list) = follow_mut(self.json_mut(root_name), &steps) else {
+            unreachable!("the target was checked to be a list")
         };
-        arr.extend(values.iter().map(value_to_json));
-        self.set_global(root_name, Value::Json(root_json));
+        list.extend(values.iter().map(value_to_json));
         Ok(())
     }
 
@@ -1117,6 +1128,7 @@ impl Scope {
             .frames
             .iter()
             .flat_map(|f| f.keys().map(|s| s.as_str()))
+            .chain(self.pipestatus.as_ref().map(|_| PIPESTATUS))
             .collect();
         names.sort();
         names.dedup();
@@ -1128,10 +1140,13 @@ impl Scope {
     /// Variables are deduplicated, with inner frames shadowing outer ones.
     pub fn all(&self) -> Vec<(String, Value)> {
         let mut result = std::collections::HashMap::new();
+        if let Some(codes) = &self.pipestatus {
+            result.insert(PIPESTATUS.to_string(), Value::clone(codes));
+        }
         // Iterate outer to inner so inner frames override
         for frame in self.frames.iter() {
-            for (name, value) in frame {
-                result.insert(name.clone(), value.clone());
+            for (name, value) in frame.iter() {
+                result.insert(name.clone(), Value::clone(value));
             }
         }
         let mut pairs: Vec<_> = result.into_iter().collect();
@@ -1149,6 +1164,80 @@ impl Default for Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recording a command's status must not copy the session's variables.
+    #[test]
+    fn pipestatus_leaves_shared_frames_shared() {
+        let mut scope = Scope::new();
+        scope.set("x", Value::Int(1));
+        let snapshot = scope.clone();
+        scope.set_pipestatus(&[0]);
+        assert!(Arc::ptr_eq(&scope.frames, &snapshot.frames));
+        assert!(snapshot.get("PIPESTATUS").is_none(), "a clone saw a later write");
+    }
+
+    #[test]
+    fn a_write_copies_one_frame_and_no_other_value() {
+        let mut scope = Scope::new();
+        scope.set("list", Value::Json(serde_json::json!([1, 2])));
+        scope.push_frame();
+        let snapshot = scope.clone();
+        scope.set("inner", Value::Int(1));
+        assert!(Arc::ptr_eq(&scope.frames[0], &snapshot.frames[0]));
+        scope.set_global("other", Value::Int(1));
+        assert!(!Arc::ptr_eq(&scope.frames[0], &snapshot.frames[0]));
+        assert!(Arc::ptr_eq(&scope.frames[0]["list"], &snapshot.frames[0]["list"]));
+    }
+
+    #[test]
+    fn a_collection_write_is_in_place_when_unshared_and_isolated_when_shared() {
+        let mut scope = Scope::new();
+        scope.set("xs", Value::Json(serde_json::json!([1])));
+        let path = VarPath::simple("xs");
+        let before = Arc::as_ptr(&scope.frames[0]["xs"]);
+        scope.walk_append(&path, vec![Value::Int(2)]).unwrap();
+        assert_eq!(Arc::as_ptr(&scope.frames[0]["xs"]), before, "the list was copied");
+
+        let snapshot = scope.clone();
+        scope.walk_append(&path, vec![Value::Int(3)]).unwrap();
+        assert_eq!(snapshot.get("xs"), Some(&Value::Json(serde_json::json!([1, 2]))));
+        assert_eq!(scope.get("xs"), Some(&Value::Json(serde_json::json!([1, 2, 3]))));
+    }
+
+    /// `PIPESTATUS` is stored apart but behaves as a root-frame variable.
+    #[test]
+    fn pipestatus_is_an_ordinary_root_variable() {
+        let mut scope = Scope::new();
+        scope.set_pipestatus(&[1, 0]);
+        assert!(scope.all_names().contains(&"PIPESTATUS"));
+        assert!(scope.all().iter().any(|(name, _)| name == "PIPESTATUS"));
+
+        scope.push_frame();
+        scope.set("PIPESTATUS", Value::Int(9));
+        assert_eq!(scope.get("PIPESTATUS"), Some(&Value::Int(9)));
+        scope.set_pipestatus(&[3]);
+        assert_eq!(scope.pipestatus_rightmost_failure(), Some(3));
+        scope.pop_frame();
+        assert_eq!(scope.pipestatus_rightmost_failure(), Some(1), "the local write leaked out");
+
+        scope.set_global("PIPESTATUS", Value::Int(5));
+        assert_eq!(scope.remove("PIPESTATUS"), Some(Value::Int(5)));
+        assert_eq!(scope.get("PIPESTATUS"), None);
+        assert!(!scope.contains("PIPESTATUS"));
+    }
+
+    #[test]
+    fn a_refused_collection_write_changes_nothing() {
+        let mut scope = Scope::new();
+        let value = Value::Json(serde_json::json!({"a": [1]}));
+        scope.set("r", value.clone());
+        for text in ["${r[a][5]}", "${r[b][c]}", "${r[a][0:1]}"] {
+            let path = crate::parser::parse_varpath(text);
+            assert!(scope.walk_write(&path, Value::Int(9)).is_err(), "{text}");
+            assert!(scope.walk_append(&path, vec![Value::Int(9)]).is_err(), "{text}");
+        }
+        assert_eq!(scope.get("r"), Some(&value));
+    }
 
     #[test]
     fn new_scope_has_one_frame() {

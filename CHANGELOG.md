@@ -13,6 +13,12 @@ breaking entries are marked **BREAKING**.
 ### Added
 
 - **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
+- **`ExecResult::push_out_bytes` appends raw bytes to a result.** Combining binary output from several statements no longer copies the earlier output each time.
+
+### Changed
+
+- **Loops cost less in a session with many variables.** Every command copied the whole variable table to record `PIPESTATUS`. It no longer does: 4,000 commands with 1,000 variables set take 28 ms, not 291 ms.
+- **Growing a collection no longer copies it at each step.** `r[$k]=$v` changes the record in place, so 8,000 inserts take 13 ms, not 1.8 s. `push` copies the list once per command instead of several times.
 
 ### Fixed
 

@@ -8389,14 +8389,7 @@ fn push_stdout_of(accumulated: &mut ExecResult, new: &ExecResult) {
         // A binary result must not be lossy-decoded by text_out(): concatenate
         // raw bytes so the combined output stays binary (this is the path every
         // top-level statement's result flows through). See docs/binary-data.md.
-        Some(new_bytes) => {
-            let mut combined: Vec<u8> = match accumulated.out_bytes() {
-                Some(b) => b.to_vec(),
-                None => accumulated.text_out().into_owned().into_bytes(),
-            };
-            combined.extend_from_slice(new_bytes);
-            accumulated.set_out_bytes(combined);
-        }
+        Some(new_bytes) => accumulated.push_out_bytes(new_bytes),
         None => accumulated.push_out(&new.text_out()),
     }
 }

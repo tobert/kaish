@@ -558,6 +558,16 @@ impl ExecResult {
         }
     }
 
+    /// Append raw bytes to `.out`. A text payload becomes a binary one.
+    pub fn push_out_bytes(&mut self, bytes: &[u8]) {
+        if let OutputPayload::Text(text) = &mut self.out {
+            self.out = OutputPayload::Bytes(std::mem::take(text).into_bytes());
+        }
+        if let OutputPayload::Bytes(out) = &mut self.out {
+            out.extend_from_slice(bytes);
+        }
+    }
+
     /// Clear `.out` back to empty text, with its stdout spans.
     pub fn clear_out(&mut self) {
         self.out = OutputPayload::Text(String::new());
@@ -1161,6 +1171,15 @@ mod tests {
         assert!(r.is_bytes());
         assert_eq!(r.try_text_out().unwrap(), "plain text");
         assert_eq!(&*r.text_out(), "plain text");
+    }
+
+    #[test]
+    fn push_out_bytes_keeps_what_was_there() {
+        let mut result = ExecResult::success("a");
+        result.push_out_bytes(&[0xff]);
+        result.push_out_bytes(&[0xfe]);
+        result.push_out("b");
+        assert_eq!(result.out_bytes(), Some(&[b'a', 0xff, 0xfe, b'b'][..]));
     }
 
     #[test]
