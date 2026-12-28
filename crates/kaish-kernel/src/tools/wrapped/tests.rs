@@ -838,7 +838,7 @@ async fn the_two_binders_agree_on_every_literal_shape(#[case] argv: Vec<crate::a
     let executed = crate::kernel::bind_tool_args(&argv, Some(&schema), &FixedSource)
         .await
         .expect("the execution binder should bind");
-    let validated = crate::validator::build_tool_args_for_validation(&argv, Some(&schema));
+    let validated = crate::validator::build_tool_args_for_validation(&argv, Some(&schema)).unwrap();
 
     assert_eq!(
         executed.positional, validated.positional,
@@ -860,7 +860,7 @@ async fn a_variable_is_opaque_to_validation_and_refused_at_execution() {
     let checked = tool(git());
     let schema = checked.schema();
 
-    let validated = crate::validator::build_tool_args_for_validation(&argv, Some(&schema));
+    let validated = crate::validator::build_tool_args_for_validation(&argv, Some(&schema)).unwrap();
     assert!(
         checked.validate(&validated).is_empty(),
         "validation has no value to judge"

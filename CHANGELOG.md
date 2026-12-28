@@ -13,6 +13,11 @@ breaking entries are marked **BREAKING**.
 ### Added
 
 - **`kaish_kernel::format_source` produces copyable command text.** It breaks outer command lists at `;`, `&&`, `||`, and `|`, preserves quoted text and comments, and checks that the formatted source parses to the same program.
+- **`ExecContext` gains `read_file_text`, `read_file_bytes`, `read_operand_text`, and `read_operand_bytes`.** A custom tool can read a file operand or stdin with the UTF-8 check and messages the builtins use.
+
+### Changed
+
+- **BREAKING:** **`validator::build_tool_args_for_validation` returns a `Result`.** It binds with the same code as execution. When execution would refuse the words, such as a computed subcommand name, the validator reports a warning with that message.
 
 ### Fixed
 
@@ -24,6 +29,10 @@ breaking entries are marked **BREAKING**.
 - **`ps` refuses operands and invalid process IDs.** `ps pid=1` and `ps -p abc` listed every process as if the filter had matched. Use `ps -a -p 1` or `ps -a -u root`.
 - **`grep --binary` refuses an unknown mode.** It fell back to `quit`. The modes are `quit`, `none`, `text`, and `without-match`.
 - **`kaish -c` and script files stop quietly when the reader of their output closes.** `kaish -c 'cat big' | head -1` panicked; it now exits 141. Any other write error, such as a full disk, is reported with exit 1.
+- **Binary input exits with one code whether it comes from a file or stdin.** `awk`, `cut`, `head`, `sed`, `tac`, `tail`, and `uniq` exited 1 for a file and 2 for stdin. They exit 1 for both.
+- **`checksum -c` exits 2 when it cannot read the list.** Exit 1 now means only that a hash did not match.
+- **`scatter` and `gather` flags use every value they are given.** `--limit 1.0` and `--limit $1` ran with the default limit. `$1`, `$#`, and `$?` now work, and an invalid limit is an error.
+- **A function named like a builtin is not checked as the builtin.** After `sed() { echo mine; }`, `sed zzz` failed validation with a sed error although the function would run.
 
 ## [0.20.0] - 2026-12-01
 

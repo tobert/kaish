@@ -1177,6 +1177,40 @@ impl ExecContext {
         }
     }
 
+    /// Read a file operand as raw bytes. The `Err` names the path as written;
+    /// callers prefix their own name and choose the exit code.
+    pub async fn read_file_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        let resolved = self.resolve_path(path);
+        self.backend
+            .read_with_purpose(&resolved, None, crate::backend::ReadPurpose::Content)
+            .await
+            .map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Read a file operand as text, refusing binary data.
+    pub async fn read_file_text(&self, path: &str) -> Result<String, String> {
+        String::from_utf8(self.read_file_bytes(path).await?)
+            .map_err(|_| format!("{path}: invalid UTF-8"))
+    }
+
+    /// Read a file operand as raw bytes, or stdin when there is no operand.
+    /// Absent stdin reads as empty.
+    pub async fn read_operand_bytes(&mut self, path: Option<&str>) -> Result<Vec<u8>, String> {
+        match path {
+            Some(path) => self.read_file_bytes(path).await,
+            None => Ok(self.read_stdin_to_bytes().await?.unwrap_or_default()),
+        }
+    }
+
+    /// Read a file operand as text, or stdin when there is no operand,
+    /// refusing binary data from either. Absent stdin reads as empty.
+    pub async fn read_operand_text(&mut self, path: Option<&str>) -> Result<String, String> {
+        match path {
+            Some(path) => self.read_file_text(path).await,
+            None => Ok(self.read_stdin_to_text().await?.unwrap_or_default()),
+        }
+    }
+
     /// Read one line from stdin, leaving the rest for the next reader.
     ///
     /// This is the stream-shaped counterpart to [`Self::read_stdin_to_bytes`]:
@@ -1521,20 +1555,10 @@ impl ExecContext {
     pub async fn expand_paths(&self, positional: &[Value]) -> Result<Vec<String>, String> {
         let mut paths = Vec::new();
         for arg in positional {
-            let s = match arg {
-                Value::String(s) => s.clone(),
-                Value::Int(n) => n.to_string(),
-                Value::Float(f) => f.to_string(),
-                Value::Bytes(_) => {
-                    crate::interpreter::value_to_text_sink_named(arg, "a path").map_err(|e| e.to_string())?
-                }
-                Value::Json(_) => {
-                    return Err(crate::interpreter::structured_boundary_error("a path", arg)
-                        .unwrap_or_else(|| "cannot use this value as a path".to_string()));
-                }
-                Value::Bool(b) => return Err(format!("cannot use a bool ({b}) as a path")),
-                Value::Null => return Err("cannot use null as a path".to_string()),
-            };
+            if let Value::Bool(flag) = arg {
+                return Err(format!("cannot use a bool ({flag}) as a path"));
+            }
+            let s = crate::tools::builtin::path_text(arg, None)?;
             if crate::glob::contains_glob(&s) {
                 let expanded = self.expand_glob(&s).await?;
                 // An absolute pattern reports absolute paths. Stripping the

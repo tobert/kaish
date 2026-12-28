@@ -77,14 +77,9 @@ impl Tool for Diff {
         // (`diff a`) and the silently-dropped too-many (`diff a b c`) cases
         // before any pipeline runs.
         //
-        // Two static-analysis caveats, both handled conservatively:
-        //  - A `<dynamic>` operand (variable, `$(cmd)`, or a bare glob) has an
-        //    unknown runtime count, so skip the check entirely — `diff *.txt`
-        //    may legitimately expand to two files. Mirrors grep's guard.
-        //  - The only value-taking flag, `-C`/`--context`, binds its value at
-        //    execute time; in space form (`-C 3`) the value still sits in
-        //    `positional` here, so discount one slot when a bare context flag
-        //    is present.
+        // A `<dynamic>` operand (variable, `$(cmd)`, or a bare glob) has an
+        // unknown runtime count, so skip the check entirely: `diff *.txt` may
+        // legitimately expand to two files. Mirrors grep's guard.
         let has_dynamic = args
             .positional
             .iter()
@@ -93,13 +88,7 @@ impl Tool for Diff {
             return issues;
         }
 
-        let context_steals_positional =
-            args.flags.contains("C") || args.flags.contains("context");
-        let operand_count = args
-            .positional
-            .len()
-            .saturating_sub(if context_steals_positional { 1 } else { 0 });
-
+        let operand_count = args.positional.len();
         if operand_count != 2 {
             issues.push(
                 ValidationIssue::error(

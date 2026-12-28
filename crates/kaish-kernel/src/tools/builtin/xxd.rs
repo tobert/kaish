@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
@@ -117,22 +116,9 @@ impl Tool for Xxd {
 
         // Read raw bytes — a hex dump of binary must see the real bytes, never
         // a lossy-decoded approximation.
-        let data: Vec<u8> = match paths.first() {
-            Some(path) => {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(d) => d,
-                    Err(e) => return ExecResult::failure(1, format!("xxd: {}: {}", path, e)),
-                }
-            }
-            None => match ctx.read_stdin_to_bytes().await {
-                Ok(d) => d.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(1, format!("xxd: {e}")),
-            },
+        let data: Vec<u8> = match ctx.read_operand_bytes(paths.first().map(String::as_str)).await {
+            Ok(data) => data,
+            Err(e) => return ExecResult::failure(1, format!("xxd: {e}")),
         };
 
         if reverse {
@@ -324,6 +310,7 @@ async fn reverse_hex(input: &str, plain: bool, ctx: &mut ExecContext) -> ExecRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::ast::Value;
     use crate::tools::ExecContext;
     use crate::vfs::{MemoryFs, VfsRouter};

@@ -12263,7 +12263,8 @@ AFTER="yes"'"#)
             .build_args_async(&cmd.args, Some(&schema), &mut root_ctx(&kernel).await)
             .await
             .unwrap_or_else(|e| panic!("{script}: runtime bind: {e}"));
-        let validation = crate::validator::build_tool_args_for_validation(&cmd.args, Some(&schema));
+        let validation = crate::validator::build_tool_args_for_validation(&cmd.args, Some(&schema))
+            .unwrap_or_else(|e| panic!("{script}: validation bind: {e}"));
         // `flags` is a set; compare it sorted.
         let sorted = |args: &ToolArgs| {
             let mut value = serde_json::to_value(args).expect("serialize");

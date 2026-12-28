@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use crate::ast::Value;
 use crate::interpreter::{ExecResult, OutputData, OutputNode};
@@ -132,26 +131,9 @@ impl Tool for Tail {
         let byte_spec = parse_byte_spec(&args);
 
         if let Some((byte_count, from_start)) = byte_spec {
-            let data: Vec<u8> = match paths.first() {
-                Some(path) => {
-                    let resolved = ctx.resolve_path(path);
-                    match ctx
-                        .backend
-                        .read_with_purpose(
-                            Path::new(&resolved),
-                            None,
-                            crate::backend::ReadPurpose::Content,
-                        )
-                        .await
-                    {
-                        Ok(d) => d,
-                        Err(e) => return ExecResult::failure(1, format!("tail: {}: {}", path, e)),
-                    }
-                }
-                None => match ctx.read_stdin_to_bytes().await {
-                    Ok(d) => d.unwrap_or_default(),
-                    Err(e) => return ExecResult::failure(1, format!("tail: {e}")),
-                },
+            let data: Vec<u8> = match ctx.read_operand_bytes(paths.first().map(String::as_str)).await {
+                Ok(data) => data,
+                Err(e) => return ExecResult::failure(1, format!("tail: {e}")),
             };
             let start = if from_start {
                 // `+N` is 1-based: byte 1 = index 0, byte N = index N-1.
@@ -164,30 +146,9 @@ impl Tool for Tail {
         }
 
         // Line mode: text input (a binary file/stream is a loud error).
-        let input = match paths.first() {
-            Some(path) => {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            return ExecResult::failure(
-                                1,
-                                format!("tail: {}: invalid UTF-8", path),
-                            )
-                        }
-                    },
-                    Err(e) => return ExecResult::failure(1, format!("tail: {}: {}", path, e)),
-                }
-            }
-            None => match ctx.read_stdin_to_text().await {
-                Ok(s) => s.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(2, format!("tail: {e}")),
-            },
+        let input = match ctx.read_operand_text(paths.first().map(String::as_str)).await {
+            Ok(text) => text,
+            Err(e) => return ExecResult::failure(1, format!("tail: {e}")),
         };
 
         // Line mode: `-n N` = last N lines; `-n +N` = from line N (1-based).
@@ -273,45 +234,32 @@ impl Tail {
         let mut printed_header = false;
 
         for path in paths.iter() {
-            let resolved = ctx.resolve_path(path);
-
-            match ctx
-                .backend
-                .read_with_purpose(
-                    std::path::Path::new(&resolved),
-                    None,
-                    crate::backend::ReadPurpose::Content,
-                )
-                .await
-            {
-                Ok(data) => match String::from_utf8(data) {
-                    Ok(content) => {
-                        if multi {
-                            if printed_header { output.push('\n'); }
-                            printed_header = true;
-                            output.push_str(&format!("==> {} <==\n", path));
-                        }
-                        let mut all_lines: Vec<&str> = Vec::new();
-                        for line in content.lines() {
-                            if ctx.checkpoint().await.is_err() {
-                                return kaish_tool_api::Interrupted.result("tail");
-                            }
-                            all_lines.push(line);
-                        }
-                        let skip = if from_start {
-                            count.saturating_sub(1).min(all_lines.len())
-                        } else {
-                            all_lines.len().saturating_sub(count)
-                        };
-                        let tail: Vec<&str> = all_lines.into_iter().skip(skip).collect();
-                        for line in tail {
-                            output.push_str(line);
-                            output.push('\n');
-                        }
+            match ctx.read_file_text(path).await {
+                Ok(content) => {
+                    if multi {
+                        if printed_header { output.push('\n'); }
+                        printed_header = true;
+                        output.push_str(&format!("==> {} <==\n", path));
                     }
-                    Err(_) => errors.push_str(&format!("tail: {}: invalid UTF-8\n", path)),
-                },
-                Err(e) => errors.push_str(&format!("tail: {}: {}\n", path, e)),
+                    let mut all_lines: Vec<&str> = Vec::new();
+                    for line in content.lines() {
+                        if ctx.checkpoint().await.is_err() {
+                            return kaish_tool_api::Interrupted.result("tail");
+                        }
+                        all_lines.push(line);
+                    }
+                    let skip = if from_start {
+                        count.saturating_sub(1).min(all_lines.len())
+                    } else {
+                        all_lines.len().saturating_sub(count)
+                    };
+                    let tail: Vec<&str> = all_lines.into_iter().skip(skip).collect();
+                    for line in tail {
+                        output.push_str(line);
+                        output.push('\n');
+                    }
+                }
+                Err(e) => errors.push_str(&format!("tail: {e}\n")),
             }
         }
 
@@ -322,6 +270,7 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;
 

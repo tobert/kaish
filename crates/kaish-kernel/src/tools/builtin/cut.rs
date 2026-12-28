@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use crate::ast::Value;
 use crate::interpreter::ExecResult;
@@ -80,7 +79,7 @@ impl Tool for Cut {
         let input = if args.positional.is_empty() {
             match ctx.read_stdin_to_text().await {
                 Ok(s) => s.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(2, format!("cut: {e}")),
+                Err(e) => return ExecResult::failure(1, format!("cut: {e}")),
             }
         } else {
             let paths = match ctx.positional_paths(&args) {
@@ -89,22 +88,14 @@ impl Tool for Cut {
             };
             let mut acc = String::new();
             for path in paths {
-                let resolved = ctx.resolve_path(&path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => {
-                            if !acc.is_empty() && !acc.ends_with('\n') && !s.is_empty() {
-                                acc.push('\n');
-                            }
-                            acc.push_str(&s);
+                match ctx.read_file_text(&path).await {
+                    Ok(s) => {
+                        if !acc.is_empty() && !acc.ends_with('\n') && !s.is_empty() {
+                            acc.push('\n');
                         }
-                        Err(_) => errors.push_str(&format!("cut: {}: invalid UTF-8\n", path)),
-                    },
-                    Err(e) => errors.push_str(&format!("cut: {}: {}\n", path, e)),
+                        acc.push_str(&s);
+                    }
+                    Err(e) => errors.push_str(&format!("cut: {e}\n")),
                 }
             }
             acc
@@ -241,6 +232,7 @@ fn select_indices(spec: &str, max_len: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::tools::ExecContext;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;

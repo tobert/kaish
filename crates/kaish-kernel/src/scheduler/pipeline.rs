@@ -1709,11 +1709,9 @@ fn command_subst_interpolated_value_message() -> String {
 
 /// Simple expression evaluation for args (without full scope access).
 ///
-/// `Ok(None)` means "not representable in this reduced sync context" (only
-/// binary ops fall here now — everything else this reduced binder can't
-/// evaluate, like command substitution, has its own explicit `Err` arm
-/// below; callers treat `None` the same as before, e.g. falling back to a
-/// bare flag). `Err` means a genuine failure — a [`PathError`]
+/// `Ok(None)` means an unset bare variable, which drops the argument. Every
+/// other expression this context cannot evaluate, like command substitution,
+/// is an `Err`; the match names every variant so a new one cannot be dropped. `Err` means a genuine failure — a [`PathError`]
 /// (undefined-subscripted-root, a missing key, a shape mismatch), a bad
 /// `$((...))` arithmetic expansion, or an unsupported `$(...)`/`$(cmd)` — and
 /// MUST propagate loud, the same as the async `build_args_async`/
@@ -1808,7 +1806,24 @@ pub(crate) fn eval_simple_expr(expr: &Expr, ctx: &ExecContext) -> Result<Option<
         // bare variable does. `scatter --limit $(echo 5)` used to silently
         // run at the default limit instead of erroring.
         Expr::CommandSubst(_) | Expr::Command(_) => Err(command_subst_flag_value_message()),
-        _ => Ok(None), // Binary ops need more context
+        Expr::NumericLiteral { value, .. } => Ok(Some(value.clone())),
+        // An unset `$1` is the empty string, as everywhere else.
+        Expr::Positional(n) => {
+            Ok(Some(Value::String(ctx.scope.get_positional(*n).unwrap_or_default().to_string())))
+        }
+        Expr::AllArgs => Ok(Some(Value::String(ctx.scope.all_args().join(" ")))),
+        Expr::ArgCount => Ok(Some(Value::Int(ctx.scope.arg_count() as i64))),
+        Expr::LastExitCode => Ok(Some(Value::Int(ctx.scope.last_result().code))),
+        Expr::CurrentPid => Ok(Some(Value::Int(ctx.scope.pid() as i64))),
+        Expr::ListLiteral(_) | Expr::RecordLiteral(_) => {
+            Err("a list or record literal is not supported here; \
+                 assign it to a variable first"
+                .to_string())
+        }
+        // Conditions, not values: the parser never puts one in an argument.
+        Expr::Not(_) | Expr::BinaryOp { .. } | Expr::Test(_) | Expr::Arith(_) => {
+            Err("a condition cannot be used as a value".to_string())
+        }
     }
 }
 

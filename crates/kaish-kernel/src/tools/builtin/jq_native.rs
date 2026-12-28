@@ -16,7 +16,6 @@
 //! jq ".[] | select(.active)" -c
 //! ```
 
-use std::path::Path;
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
@@ -591,25 +590,9 @@ impl Tool for JqNative {
         if raw_input {
             let text = match get_path_string(&args, "path", 1) {
                 Ok(Some(path)) if !path.is_empty() => {
-                    let resolved = ctx.resolve_path(&path);
-                    match ctx
-                        .backend
-                        .read_with_purpose(
-                            Path::new(&resolved),
-                            None,
-                            crate::backend::ReadPurpose::Content,
-                        )
-                        .await
-                    {
-                        Ok(bytes) => match String::from_utf8(bytes) {
-                            Ok(t) => t,
-                            Err(_) => {
-                                return ExecResult::failure(1, format!("jq: {}: invalid UTF-8", path))
-                            }
-                        },
-                        Err(e) => {
-                            return ExecResult::failure(1, format!("jq: failed to read {}: {}", path, e))
-                        }
+                    match ctx.read_file_text(&path).await {
+                        Ok(text) => text,
+                        Err(e) => return ExecResult::failure(1, format!("jq: {e}")),
                     }
                 }
                 Ok(_) => match ctx.resolve_stdin().await {
@@ -673,55 +656,32 @@ impl Tool for JqNative {
             // through to the stdin branches below.
             match get_path_string(&args, "path", 1) {
                 Ok(Some(path)) if !path.is_empty() => {
-                    // Read from backend - path takes precedence over stdin
-                    let resolved = ctx.resolve_path(&path);
-                    match ctx
-                        .backend
-                        .read_with_purpose(
-                            Path::new(&resolved),
-                            None,
-                            crate::backend::ReadPurpose::Content,
-                        )
-                        .await
-                    {
-                        Ok(bytes) => {
-                            // Decode strictly: a non-UTF-8 file is a loud error, not
-                            // a U+FFFD mangle that then fails JSON parsing confusingly.
-                            let text = match String::from_utf8(bytes) {
-                                Ok(t) => t,
-                                Err(_) => {
-                                    return ExecResult::failure(
-                                        1,
-                                        format!("jq: {}: invalid UTF-8", path),
-                                    )
-                                }
-                            };
-                            if slurp {
-                                match parse_document_stream(&text) {
-                                    Ok(docs) => serde_json::Value::Array(docs),
-                                    Err(e) => {
-                                        return ExecResult::failure(1, format!("jq: -s: {}: {}", path, e))
-                                    }
-                                }
-                            } else {
-                                match serde_json::from_str(&text) {
-                                    Ok(json) => json,
-                                    Err(e) => {
-                                        let hint =
-                                            jsonl_hint_for_trailing_error(&text, &e).unwrap_or_default();
-                                        // The file's content is data, exactly
-                                        // like stdin's — the path named where
-                                        // to read it, not what's in it.
-                                        return ExecResult::failure(
-                                            1,
-                                            format!("jq: invalid JSON in {}: {}{}", path, e, hint),
-                                        );
-                                    }
-                                }
+                    // A path takes precedence over stdin.
+                    let text = match ctx.read_file_text(&path).await {
+                        Ok(text) => text,
+                        Err(e) => return ExecResult::failure(1, format!("jq: {e}")),
+                    };
+                    if slurp {
+                        match parse_document_stream(&text) {
+                            Ok(docs) => serde_json::Value::Array(docs),
+                            Err(e) => {
+                                return ExecResult::failure(1, format!("jq: -s: {}: {}", path, e))
                             }
                         }
-                        Err(e) => {
-                            return ExecResult::failure(1, format!("jq: failed to read {}: {}", path, e))
+                    } else {
+                        match serde_json::from_str(&text) {
+                            Ok(json) => json,
+                            Err(e) => {
+                                let hint =
+                                    jsonl_hint_for_trailing_error(&text, &e).unwrap_or_default();
+                                // The file's content is data, exactly
+                                // like stdin's — the path named where
+                                // to read it, not what's in it.
+                                return ExecResult::failure(
+                                    1,
+                                    format!("jq: invalid JSON in {}: {}{}", path, e, hint),
+                                );
+                            }
                         }
                     }
                 }
@@ -932,6 +892,7 @@ fn validate_filter(filter: &str, var_names: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::backend::WriteMode;
     use crate::vfs::{MemoryFs, VfsRouter};
     use std::sync::Arc;
