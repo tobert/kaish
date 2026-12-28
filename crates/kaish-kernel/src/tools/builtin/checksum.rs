@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use digest::Digest;
 
@@ -216,25 +215,9 @@ impl Checksum {
         check_path: &str,
         algo: &str,
     ) -> ExecResult {
-        let resolved = ctx.resolve_path(check_path);
-        let data = match ctx
-            .backend
-            .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-            .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                return ExecResult::failure(1, format!("checksum: {}: {}", check_path, e))
-            }
-        };
-        let content = match String::from_utf8(data) {
-            Ok(s) => s,
-            Err(_) => {
-                return ExecResult::failure(
-                    1,
-                    format!("checksum: {}: invalid UTF-8", check_path),
-                )
-            }
+        let content = match ctx.read_file_text(check_path).await {
+            Ok(text) => text,
+            Err(e) => return ExecResult::failure(2, format!("checksum: {e}")),
         };
 
         let mut failures = 0;
@@ -362,6 +345,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::ast::Value;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;

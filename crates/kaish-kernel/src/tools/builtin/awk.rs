@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use regex::Regex;
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::ast::Value;
 use crate::interpreter::{ExecResult, OutputData};
@@ -293,19 +292,9 @@ impl Tool for Awk {
         };
         let mut inputs: Vec<AwkInput> = Vec::new();
         for path in operand_paths {
-            let resolved = ctx.resolve_path(&path);
-            let text = match ctx
-                .backend
-                .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                .await
-            {
-                Ok(data) => match String::from_utf8(data) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        return ExecResult::failure(1, format!("awk: {}: invalid UTF-8", path))
-                    }
-                },
-                Err(e) => return ExecResult::failure(1, format!("awk: {}: {}", path, e)),
+            let text = match ctx.read_file_text(&path).await {
+                Ok(text) => text,
+                Err(e) => return ExecResult::failure(1, format!("awk: {e}")),
             };
             inputs.push(AwkInput { filename: path, text });
         }
@@ -316,7 +305,7 @@ impl Tool for Awk {
             // No file operand: read stdin. FILENAME stays empty, as in gawk.
             match ctx.read_stdin_to_text().await {
                 Ok(s) => inputs.push(AwkInput { filename: String::new(), text: s.unwrap_or_default() }),
-                Err(e) => return ExecResult::failure(2, format!("awk: {e}")),
+                Err(e) => return ExecResult::failure(1, format!("awk: {e}")),
             }
         }
 
@@ -3122,6 +3111,7 @@ impl AwkRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::tools::ExecContext;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;

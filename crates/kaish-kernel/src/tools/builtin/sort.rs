@@ -3,7 +3,6 @@
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
 use std::cmp::Ordering;
-use std::path::Path;
 
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
@@ -105,23 +104,14 @@ impl Tool for Sort {
             };
             let mut acc = String::new();
             for path in paths {
-                let resolved = ctx.resolve_path(&path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => {
-                            if !acc.is_empty() && !acc.ends_with('\n') && !s.is_empty() {
-                                acc.push('\n');
-                            }
-                            acc.push_str(&s);
-                        }
-                        Err(_) => return ExecResult::failure(2, format!("sort: {}: invalid UTF-8", path)),
-                    },
-                    Err(e) => return ExecResult::failure(2, format!("sort: {}: {}", path, e)),
+                let s = match ctx.read_file_text(&path).await {
+                    Ok(text) => text,
+                    Err(e) => return ExecResult::failure(2, format!("sort: {e}")),
+                };
+                if !acc.is_empty() && !acc.ends_with('\n') && !s.is_empty() {
+                    acc.push('\n');
                 }
+                acc.push_str(&s);
             }
             acc
         };
@@ -619,6 +609,7 @@ fn extract_leading_number(s: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::tools::ExecContext;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
     use std::sync::Arc;

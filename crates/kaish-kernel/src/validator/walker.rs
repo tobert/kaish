@@ -1,6 +1,8 @@
 //! AST walker for pre-execution validation.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
 
 use crate::ast::{
     Arg, Assignment, CaseBranch, CaseStmt, Command, Expr, ForLoop, IfStmt, ListElem, Pipeline,
@@ -9,13 +11,8 @@ use crate::ast::{
     WhileLoop,
     Value,
 };
-use crate::kernel::{bind_glued_short_value, push_repeatable_value};
-use crate::scheduler::{is_bool_type, schema_param_lookup};
 use crate::validator::issue::Span;
-use crate::tools::{
-    global_flag_value_is_truthy, is_global_output_flag, ArgBinding, ToolArgs, ToolRegistry,
-    ToolSchema,
-};
+use crate::tools::{ToolArgs, ToolRegistry, ToolSchema};
 use kaish_types::CommandKind;
 
 use super::issue::{IssueCode, ValidationIssue};
@@ -29,6 +26,8 @@ pub struct Validator<'a> {
     registry: &'a ToolRegistry,
     /// User-defined tools.
     user_tools: &'a HashMap<String, ToolDef>,
+    /// Functions this program has defined so far.
+    program_functions: HashSet<String>,
     /// The kernel's name-sorted schema catalog (GH #256); `&[]` when there is
     /// none. `binary_search_by` returns `Ok` only on an equal compare, so an
     /// empty or unsorted catalog can only miss — and a miss falls back to
@@ -70,6 +69,7 @@ impl<'a> Validator<'a> {
         Self {
             registry,
             user_tools,
+            program_functions: HashSet::new(),
             catalog,
             scope: ScopeTracker::new(),
             loop_depth: 0,
@@ -126,7 +126,11 @@ impl<'a> Validator<'a> {
                     self.validate_expr(e);
                 }
             }
-            Stmt::ToolDef(tool_def) => self.validate_tool_def(tool_def),
+            Stmt::ToolDef(tool_def) => {
+                // Before the body, so a recursive call finds it.
+                self.program_functions.insert(tool_def.name.clone());
+                self.validate_tool_def(tool_def);
+            }
             Stmt::Test(test_expr) => self.validate_test(test_expr),
             // Arithmetic parsing (and the base-cap/depth-cap checks it
             // carries) happens at runtime, same as `Expr::Arithmetic` below.
@@ -285,7 +289,8 @@ impl<'a> Validator<'a> {
 
         // Check if command exists
         let is_builtin = self.registry.contains(&cmd.name);
-        let is_user_tool = self.user_tools.contains_key(&cmd.name);
+        let is_program_function = self.program_functions.contains(&cmd.name);
+        let is_user_tool = is_program_function || self.user_tools.contains_key(&cmd.name);
         let is_special = is_special_command(&cmd.name);
 
         if !is_builtin && !is_user_tool && !is_special {
@@ -309,7 +314,14 @@ impl<'a> Validator<'a> {
         // arg-builder binds glued/value short-flags the same way execute does —
         // otherwise a tool whose validate() reads positionals semantically (sed,
         // awk) misreads them (the schema-blind validation builder).
-        if let Some(tool) = self.registry.get(&cmd.name) {
+        //
+        // A function shadows a builtin of the same name, as in execution, so
+        // the builtin's rules do not apply to it. One defined in this program
+        // may redefine a session function, so the old parameters do not either.
+        if is_program_function {
+        } else if let Some(user_tool) = self.user_tools.get(&cmd.name) {
+            self.validate_user_tool_args(user_tool, &cmd.args);
+        } else if let Some(tool) = self.registry.get(&cmd.name) {
             // Prefer the kernel's schema catalog over `tool.schema()` — same
             // rationale as the dispatch path in kernel.rs (GH #48/#254): for a
             // clap-derived builtin, `schema()` rebuilds the whole clap
@@ -346,15 +358,19 @@ impl<'a> Validator<'a> {
                  name — schema.name ('{}') must match the command actually invoked",
                 cmd.name, schema.name
             );
-            let tool_args = build_tool_args_for_validation(&cmd.args, Some(schema));
-            let asks_for_help = crate::tools::requests_builtin_help(&tool_args, schema);
-            if !asks_for_help {
-                let tool_issues = tool.validate(&tool_args);
-                self.issues.extend(tool_issues);
+            match build_tool_args_for_validation(&cmd.args, Some(schema)) {
+                Ok(tool_args) => {
+                    if !crate::tools::requests_builtin_help(&tool_args, schema) {
+                        self.issues.extend(tool.validate(&tool_args));
+                    }
+                }
+                // Execution refuses these words with the same message. A
+                // warning, because the command may sit on a branch not taken.
+                Err(message) => self.issues.push(
+                    ValidationIssue::warning(IssueCode::InvalidArgType, message)
+                        .with_command(cmd.name.clone()),
+                ),
             }
-        } else if let Some(user_tool) = self.user_tools.get(&cmd.name) {
-            // Validate against user-defined tool parameters
-            self.validate_user_tool_args(user_tool, &cmd.args);
         }
 
         // Validate redirects
@@ -988,434 +1004,36 @@ fn is_special_command(name: &str) -> bool {
     matches!(name, "true" | "false" | "local")
 }
 
-/// Bind `args` as plain words in source order over placeholders, mirroring
-/// the runtime binder's raw words (`kernel::bind_raw_words`).
+/// Evaluates arguments to placeholders for the shared binder.
+struct PlaceholderSource;
+
+#[async_trait::async_trait]
+impl crate::kernel::ArgValueSource for PlaceholderSource {
+    async fn eval(&self, expr: &Expr) -> anyhow::Result<Option<Value>> {
+        Ok(Some(expr_to_placeholder(expr)))
+    }
+
+    /// Validation reads no directories: a pattern stays one word.
+    async fn expand_glob(&self, _pattern: &str) -> anyhow::Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+}
+
+/// Bind `args` with the binder execution uses, over placeholder values: a
+/// literal keeps its value, and anything dynamic becomes `<dynamic>`.
 ///
-/// No `past_double_dash` tracking: `--` stays a literal word and the tool
-/// decides what it means, which is what the runtime does too.
-fn push_raw_words_for_validation(args: &[Arg], tool_args: &mut ToolArgs, preserve_syntax: bool) {
-    for arg in args {
-        let index = tool_args.positional.len();
-        if let Arg::Positional(Expr::NumericLiteral { raw, .. }) = arg {
-            tool_args.positional_raw.insert(index, raw.clone());
-        }
-        if preserve_syntax {
-            let syntax = match arg {
-                Arg::ShortFlag(name) => Some(kaish_types::ArgumentSyntax::ShortFlag(name.clone())),
-                Arg::LongFlag(name) => Some(kaish_types::ArgumentSyntax::LongFlag(name.clone())),
-                Arg::Named { key, value } | Arg::WordAssign { key, value } => {
-                    let raw = match value {
-                        Expr::NumericLiteral { raw, .. } => Some(raw.clone()),
-                        _ => None,
-                    };
-                    let value = expr_to_placeholder(value);
-                    Some(if matches!(arg, Arg::Named { .. }) {
-                        kaish_types::ArgumentSyntax::Named {
-                            key: key.clone(),
-                            value,
-                            raw,
-                        }
-                    } else {
-                        kaish_types::ArgumentSyntax::WordAssign {
-                            key: key.clone(),
-                            value,
-                            raw,
-                        }
-                    })
-                }
-                Arg::DoubleDash => Some(kaish_types::ArgumentSyntax::DoubleDash),
-                Arg::Positional(_) | Arg::ShortNamed { .. } => None,
-            };
-            if let Some(syntax) = syntax {
-                tool_args.positional_syntax.insert(index, syntax);
-            }
-        }
-        match arg {
-            Arg::Positional(expr) => tool_args.positional.push(expr_to_placeholder(expr)),
-            Arg::ShortFlag(name) => tool_args.positional.push(Value::String(format!("-{name}"))),
-            Arg::LongFlag(name) => tool_args.positional.push(Value::String(format!("--{name}"))),
-            Arg::Named { key, value } | Arg::ShortNamed { key, value } | Arg::WordAssign { key, value } => {
-                let text = match value {
-                    Expr::NumericLiteral { raw, .. } => raw.clone(),
-                    _ => crate::interpreter::value_to_string(&expr_to_placeholder(value)),
-                };
-                let prefix = match arg {
-                    Arg::Named { .. } => "--",
-                    Arg::ShortNamed { .. } => "-",
-                    _ => "",
-                };
-                tool_args
-                    .positional
-                    .push(Value::String(format!("{prefix}{key}={text}")));
-            }
-            Arg::DoubleDash => tool_args.positional.push(Value::String("--".to_string())),
-        }
-    }
-}
-
-/// Build ToolArgs from AST Args for validation purposes.
-///
-/// This is a simplified version that doesn't evaluate expressions -
-/// it uses placeholder values since we only care about argument structure.
-pub fn build_tool_args_for_validation(args: &[Arg], schema: Option<&ToolSchema>) -> ToolArgs {
-    let mut tool_args = ToolArgs::new();
-
-    // Validation binds the way execution does — placeholders in source order,
-    // into `words` — so the schema checks never judge a decomposition the tool
-    // will not receive.
-    if schema.is_some_and(|s| matches!(s.arg_binding, ArgBinding::Verbatim)) {
-        // Same rule as the runtime binder, including who keeps `--json`: a tool
-        // that renders its own output gets the flag in its words, and one that
-        // does not has it lifted into `flags`. A `Tool::validate` that reads
-        // `has_flag("json")` must see what execution will.
-        let lift_global_flags = !schema.is_some_and(|s| s.owns_output);
-        let mut words = Vec::new();
-        let mut argument_state = crate::tools::VerbatimArgumentState::default();
-        let schema = match schema {
-            Some(schema) => schema,
-            None => unreachable!("verbatim binding requires a schema"),
-        };
-        for arg in args {
-            let words_start = words.len();
-            match arg {
-                Arg::Positional(expr) => words.push(expr_to_placeholder(expr)),
-                Arg::ShortFlag(name) => words.push(Value::String(format!("-{name}"))),
-                Arg::LongFlag(name) => {
-                    if lift_global_flags && !argument_state.past_end_marker()
-                        && !argument_state.expects_value() && is_global_output_flag(name) {
-                        tool_args.flags.insert(name.clone());
-                    } else {
-                        words.push(Value::String(format!("--{name}")));
-                    }
-                }
-                Arg::Named { key, value } => {
-                    if lift_global_flags && !argument_state.past_end_marker()
-                        && !argument_state.expects_value() && is_global_output_flag(key) {
-                        // Same truthiness rule execution applies. A literal
-                        // survives `expr_to_placeholder` intact and is judged;
-                        // anything dynamic becomes the `<dynamic>` string,
-                        // which the rule reads as on, so a custom `validate`
-                        // sees the flag whenever execution might set it.
-                        if global_flag_value_is_truthy(&expr_to_placeholder(value)) {
-                            tool_args.flags.insert(key.clone());
-                        }
-                    } else {
-                        words.push(Value::String(format!("--{key}=<value>")));
-                    }
-                }
-                Arg::ShortNamed { key, .. } => {
-                    words.push(Value::String(format!("-{key}=<value>")));
-                }
-                Arg::WordAssign { key, .. } => {
-                    words.push(Value::String(format!("{key}=<value>")));
-                }
-                Arg::DoubleDash => {
-                    argument_state.mark_end_marker();
-                    words.push(Value::String("--".to_string()));
-                }
-            }
-            for word in &words[words_start..] {
-                argument_state.consume(word, schema);
-            }
-        }
-        tool_args.words = Some(words);
-        return tool_args;
-    }
-
-    if schema.is_some_and(|s| s.raw_argv) {
-        push_raw_words_for_validation(args, &mut tool_args, false);
-        return tool_args;
-    }
-
-    if let Some(wrapper) = schema.filter(|s| s.options_end_at_operand) {
-        let (boundary, values) = crate::scheduler::pipeline::wrapper_option_layout(args, wrapper);
-        let boundary = boundary.unwrap_or(args.len());
-        let mut options = args[..boundary].to_vec();
-        for index in values {
-            if !matches!(args[index], Arg::Positional(_)) {
-                let mut word = ToolArgs::new();
-                push_raw_words_for_validation(&args[index..index + 1], &mut word, false);
-                assert_eq!(word.positional.len(), 1, "one wrapper option value word");
-                options[index] = Arg::Positional(Expr::Literal(word.positional.remove(0)));
-            }
-        }
-        let mut options_schema = wrapper.clone();
-        options_schema.options_end_at_operand = false;
-        let mut tool_args = build_tool_args_for_validation(&options, Some(&options_schema));
-        push_raw_words_for_validation(&args[boundary..], &mut tool_args, true);
-        return tool_args;
-    }
-
-    // Schema-aware param table: flag name → (canonical, type, consumes, repeatable).
-    // Empty when there's no schema, in which case every flag stays a bare flag
-    // (the old schema-blind behavior).
-    let param_lookup = schema.map(schema_param_lookup).unwrap_or_default();
-    let mut consumed: HashSet<usize> = HashSet::new();
-    let mut past_double_dash = false;
-
-    for i in 0..args.len() {
-        match &args[i] {
-            Arg::DoubleDash => {
-                if past_double_dash {
-                    tool_args.positional.push(Value::String("--".into()));
-                } else {
-                    tool_args.post_double_dash_start = Some(tool_args.positional.len());
-                    past_double_dash = true;
-                }
-            },
-            Arg::Positional(expr) => {
-                if !consumed.contains(&i) {
-                    tool_args.positional.push(expr_to_placeholder(expr));
-                }
-            }
-            Arg::Named { key, value } => {
-                let v = expr_to_placeholder(value);
-                // Past `--` it is an operand, the way execution binds it.
-                if past_double_dash {
-                    tool_args
-                        .positional
-                        .push(Value::String(format!("--{key}={}", crate::interpreter::value_to_string(&v))));
-                    continue;
-                }
-                // The kernel's own flag, bound the way execution binds it:
-                // by truthiness, into `flags`, never into `named`. A value
-                // validation cannot evaluate arrives as the `<dynamic>`
-                // placeholder, which the shared rule reads as on — the same
-                // "execution decides, so report it present" choice the
-                // verbatim arm above makes.
-                if !past_double_dash && is_global_output_flag(key) {
-                    if global_flag_value_is_truthy(&v) {
-                        tool_args.flags.insert(key.clone());
-                    }
-                    continue;
-                }
-                let declared_value = param_lookup.get(key.as_str()).is_some_and(|(_, kind, _, _)| !is_bool_type(kind));
-                let repeatable = param_lookup.get(key.as_str()).is_some_and(|(_, _, _, repeatable)| *repeatable);
-                if matches!(v, Value::Bool(_)) && !declared_value && !repeatable {
-                    if v == Value::Bool(true) { tool_args.flags.insert(key.clone()); }
-                    continue;
-                }
-                match param_lookup.get(key.as_str()) {
-                    // Repeatable `--flag=a --flag=b` accumulates (matches execute).
-                    Some(&(canonical, _, consumes, true)) => {
-                        let _ = push_repeatable_value(&mut tool_args, key, canonical, consumes, v);
-                    }
-                    Some(&(canonical, ..)) => {
-                        tool_args.named.insert(canonical.to_string(), v);
-                    }
-                    None => {
-                        tool_args.named.insert(key.clone(), v);
-                    }
-                }
-            }
-            Arg::ShortNamed { key, value } => {
-                if !consumed.contains(&i) {
-                    let text = crate::interpreter::value_to_string(&expr_to_placeholder(value));
-                    tool_args.positional.push(Value::String(format!("-{key}={text}")));
-                }
-            }
-            Arg::WordAssign { key, value } => {
-                // Validation walker doesn't know which command is receiving;
-                // route into named like the legacy behavior so checks stay
-                // consistent with previous validator output.
-                tool_args.named.insert(key.clone(), expr_to_placeholder(value));
-            }
-            Arg::ShortFlag(name) => {
-                if past_double_dash {
-                    tool_args.positional.push(Value::String(format!("-{name}")));
-                } else {
-                    bind_short_flag_for_validation(
-                        name,
-                        &param_lookup,
-                        args,
-                        i,
-                        &mut consumed,
-                        &mut tool_args,
-                    );
-                }
-            }
-            Arg::LongFlag(name) => {
-                if past_double_dash {
-                    tool_args.positional.push(Value::String(format!("--{name}")));
-                } else {
-                    match param_lookup.get(name.as_str()) {
-                        Some(&(canonical, typ, consumes, repeatable)) if !is_bool_type(typ) => {
-                            bind_value_or_flag(
-                                &mut tool_args, name, canonical, consumes, repeatable, args, i,
-                                &mut consumed,
-                            );
-                        }
-                        Some(&(canonical, ..)) => {
-                            tool_args.flags.insert(canonical.to_string());
-                        }
-                        None => {
-                            tool_args.flags.insert(name.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    tool_args
-}
-
-/// Bind a (possibly glued/combined) short-flag token, schema-aware, mirroring
-/// `kernel::build_args_async`: a value-taking first char consumes the rest of the
-/// token as its glued value (`-e1d` → e=`1d`) or, if it is the last char, the next
-/// positional (`-e d` → e=`d`); bool flags stack (`-la`). Unknown chars stay bare
-/// flags so a schemaless tool keeps all-boolean behavior.
-fn bind_short_flag_for_validation(
-    name: &str,
-    param_lookup: &HashMap<String, (&str, &str, usize, bool)>,
+/// The `Err` is what the binder reports when the command runs, such as a
+/// computed word where a subcommand name is required.
+pub fn build_tool_args_for_validation(
     args: &[Arg],
-    i: usize,
-    consumed: &mut HashSet<usize>,
-    tool_args: &mut ToolArgs,
-) {
-    // Whole-name match first (POSIX `-name value` or a multi-char bool).
-    if let Some(&(canonical, typ, consumes, repeatable)) = param_lookup.get(name) {
-        if is_bool_type(typ) {
-            tool_args.flags.insert(canonical.to_string());
-        } else {
-            bind_value_or_flag(tool_args, name, canonical, consumes, repeatable, args, i, consumed);
+    schema: Option<&ToolSchema>,
+) -> Result<ToolArgs, String> {
+    let binding = std::pin::pin!(crate::kernel::bind_tool_args(args, schema, &PlaceholderSource));
+    match binding.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(bound) => bound.map_err(|e| e.to_string()),
+        Poll::Pending => {
+            unreachable!("binding waits only on its source, and PlaceholderSource never waits")
         }
-        return;
-    }
-    // First char is a declared value-taking short flag: the tail is its glued value.
-    if let Some(&(canonical, _, consumes, repeatable)) = param_lookup
-        .get(&name[..1])
-        .filter(|(_, typ, ..)| !is_bool_type(typ))
-    {
-        let glued = name[1..].to_string();
-        if glued.is_empty() {
-            bind_value_or_flag(
-                tool_args, &name[..1], canonical, consumes, repeatable, args, i, consumed,
-            );
-        } else {
-            let _ =
-                bind_glued_short_value(tool_args, &name[..1], canonical, consumes, repeatable, glued);
-        }
-        return;
-    }
-    // Combined short flags: bools stack until the first value-taking char, which
-    // consumes the rest of the token (or the next positional).
-    let bytes = name.as_bytes();
-    let mut p = 0;
-    while p < bytes.len() {
-        // A comma list (`-l,é`) can carry non-ASCII text after the flag letters.
-        let width = name[p..].chars().next().map_or(1, char::len_utf8);
-        let key = &name[p..p + width];
-        match param_lookup.get(key) {
-            Some(&(canonical, typ, consumes, repeatable)) if !is_bool_type(typ) => {
-                let glued = name[p + width..].to_string();
-                if glued.is_empty() {
-                    bind_value_or_flag(
-                        tool_args, key, canonical, consumes, repeatable, args, i, consumed,
-                    );
-                } else {
-                    let _ = bind_glued_short_value(
-                        tool_args, key, canonical, consumes, repeatable, glued,
-                    );
-                }
-                return;
-            }
-            _ => {
-                tool_args.flags.insert(key.to_string());
-                p += width;
-            }
-        }
-    }
-}
-
-/// Bind a bare value-flag by consuming the next `consumes` not-yet-consumed
-/// positionals as its value(s) — mirroring `kernel::consume_flag_positionals`:
-/// a single-value flag stores a scalar (repeatable → canonical array), a
-/// multi-value flag (`jq --arg NAME VALUE`, `consumes==2`) stores an
-/// array-of-arrays. A single-value flag may also consume a `key=value`
-/// (`awk -v a=1`); multi-value flags take plain positionals only. With nothing
-/// to consume it falls back to a bare flag.
-#[allow(clippy::too_many_arguments)] // mirrors kernel::consume_flag_positionals
-fn bind_value_or_flag(
-    tool_args: &mut ToolArgs,
-    flag_name: &str,
-    canonical: &str,
-    consumes: usize,
-    repeatable: bool,
-    args: &[Arg],
-    i: usize,
-    consumed: &mut HashSet<usize>,
-) {
-    let want = consumes.max(1);
-    let allow_word_assign = consumes <= 1;
-    let mut collected: Vec<Value> = Vec::with_capacity(want);
-    for _ in 0..want {
-        let found = args[i + 1..].iter().enumerate().find_map(|(off, a)| {
-            let idx = i + 1 + off;
-            if consumed.contains(&idx) {
-                return None;
-            }
-            match a {
-                Arg::Positional(expr) => Some((idx, expr_to_placeholder(expr))),
-                Arg::ShortNamed { key, value } => {
-                    let s = crate::interpreter::value_to_string(&expr_to_placeholder(value));
-                    Some((idx, Value::String(format!("-{key}={s}"))))
-                }
-                Arg::WordAssign { key, value } if allow_word_assign => {
-                    let s = crate::interpreter::value_to_string(&expr_to_placeholder(value));
-                    Some((idx, Value::String(format!("{key}={s}"))))
-                }
-                _ => None,
-            }
-        });
-        match found {
-            Some((idx, v)) => {
-                consumed.insert(idx);
-                collected.push(v);
-            }
-            None => break,
-        }
-    }
-
-    if collected.is_empty() {
-        tool_args.flags.insert(canonical.to_string());
-        return;
-    }
-    if consumes <= 1 {
-        if let Some(v) = collected.into_iter().next() {
-            if repeatable {
-                // Discarding this error is safe ONLY because no value reaching
-                // here can be binary. `expr_to_placeholder` passes literals
-                // through and renders everything dynamic as `<dynamic>`, and
-                // the parser cannot build a `Value::Bytes` literal — bytes only
-                // arise at runtime, from a capture the validator never runs. So
-                // the binder's binary gate (`flag_value_to_json`, GH #223)
-                // cannot fire here, and the only other error is the
-                // non-array-entry case, which a fresh `tool_args` cannot reach.
-                // Give the validator real evaluated values and this line starts
-                // swallowing that gate — propagate it then.
-                let _ = push_repeatable_value(tool_args, flag_name, canonical, 1, v);
-            } else {
-                tool_args.named.insert(canonical.to_string(), v);
-            }
-        }
-        return;
-    }
-    // Multi-consume: accumulate under named[canonical] as array-of-arrays.
-    // Deliberately the raw `value_to_json`, not the binder's `flag_value_to_json`:
-    // this is a validation-only twin over placeholders, so there is no binary to
-    // gate and nothing to report. Same caveat as above — it diverges from the
-    // binder the moment the validator evaluates for real.
-    let occ: Vec<serde_json::Value> = collected
-        .iter()
-        .map(crate::interpreter::value_to_json)
-        .collect();
-    let entry = tool_args
-        .named
-        .entry(canonical.to_string())
-        .or_insert_with(|| Value::Json(serde_json::Value::Array(Vec::new())));
-    if let Value::Json(serde_json::Value::Array(outer)) = entry {
-        outer.push(serde_json::Value::Array(occ));
     }
 }
 
@@ -1470,13 +1088,13 @@ mod tests {
         };
 
         for on in [Value::Int(1), Value::String("yes".into()), Value::Bool(true)] {
-            let args = build_tool_args_for_validation(&named(on.clone()), Some(&schema));
+            let args = build_tool_args_for_validation(&named(on.clone()), Some(&schema)).unwrap();
             assert!(args.flags.contains("json"), "{on:?} should bind --json on");
             assert!(!args.named.contains_key("json"), "{on:?} must not reach named");
         }
 
         for off in [Value::Int(0), Value::String("0".into()), Value::Bool(false)] {
-            let args = build_tool_args_for_validation(&named(off.clone()), Some(&schema));
+            let args = build_tool_args_for_validation(&named(off.clone()), Some(&schema)).unwrap();
             assert!(!args.flags.contains("json"), "{off:?} should bind --json off");
             assert!(!args.named.contains_key("json"), "{off:?} must not reach named");
         }
@@ -1495,7 +1113,7 @@ mod tests {
                 value: Expr::VarRef(VarPath::simple("MODE")),
             }],
             Some(&schema),
-        );
+        ).unwrap();
         assert!(args.flags.contains("json"));
     }
 
@@ -1515,8 +1133,42 @@ mod tests {
                 },
             ],
             Some(&schema),
-        );
+        ).unwrap();
         assert!(!args.flags.contains("json"), "flags: {:?}", args.flags);
+    }
+
+    /// `probe $x`: execution refuses a computed subcommand name, so
+    /// validation says so rather than binding the words some other way.
+    #[test]
+    fn a_word_execution_cannot_bind_is_a_warning() {
+        struct Probe;
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for Probe {
+            fn name(&self) -> &str {
+                "probe"
+            }
+            fn schema(&self) -> ToolSchema {
+                ToolSchema::new("probe", "probe").subcommand(ToolSchema::new("list", "list"))
+            }
+            async fn execute(
+                &self,
+                _: ToolArgs,
+                _: &mut dyn crate::tools::ToolCtx,
+            ) -> crate::interpreter::ExecResult {
+                unreachable!("validated, never run")
+            }
+        }
+        let (mut registry, user_tools) = make_validator();
+        registry.register(Probe);
+        let validator = Validator::new(&registry, &user_tools, &[]);
+        let program = crate::parser::parse("x=list; probe $x").unwrap();
+        let issues = validator.validate(&program);
+        let issue = issues
+            .iter()
+            .find(|issue| issue.command.as_deref() == Some("probe"))
+            .unwrap_or_else(|| panic!("no issue for probe: {issues:?}"));
+        assert_eq!(issue.severity, Severity::Warning);
+        assert!(issue.message.contains("subcommand name is required"), "{}", issue.message);
     }
 
     #[test]

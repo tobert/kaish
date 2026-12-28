@@ -279,25 +279,9 @@ impl Tool for Sed {
         // binary `path` operand goes loud rather than silently falling
         // through to the stdin branch below.
         let input = match get_path_string(&args, "path", file_pos) {
-            Ok(Some(path)) => {
-                let resolved = ctx.resolve_path(&path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            return ExecResult::failure(1, format!("sed: {}: invalid UTF-8", path))
-                        }
-                    },
-                    Err(e) => return ExecResult::failure(1, format!("sed: {}: {}", path, e)),
-                }
-            }
-            Ok(None) => match ctx.read_stdin_to_text().await {
-                Ok(s) => s.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(2, format!("sed: {e}")),
+            Ok(path) => match ctx.read_operand_text(path.as_deref()).await {
+                Ok(text) => text,
+                Err(e) => return ExecResult::failure(1, format!("sed: {e}")),
             },
             Err(e) => return ExecResult::failure(1, format!("sed: {e}")),
         };

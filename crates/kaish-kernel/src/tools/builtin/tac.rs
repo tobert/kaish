@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
@@ -65,34 +64,26 @@ impl Tool for Tac {
             let mut output = String::new();
             let mut errors = String::new();
             for path in &paths {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => {
-                            // `reverse`/`join` below are each one long call
-                            // with no yield point; collecting via a
-                            // checkpointed loop rather than `.lines().collect()`
-                            // means a large file is already caught here.
-                            let mut lines: Vec<&str> = Vec::new();
-                            for line in s.lines() {
-                                if ctx.checkpoint().await.is_err() {
-                                    return kaish_tool_api::Interrupted.result("tac");
-                                }
-                                lines.push(line);
+                match ctx.read_file_text(path).await {
+                    Ok(s) => {
+                        // `reverse`/`join` below are each one long call
+                        // with no yield point; collecting via a
+                        // checkpointed loop rather than `.lines().collect()`
+                        // means a large file is already caught here.
+                        let mut lines: Vec<&str> = Vec::new();
+                        for line in s.lines() {
+                            if ctx.checkpoint().await.is_err() {
+                                return kaish_tool_api::Interrupted.result("tac");
                             }
-                            lines.reverse();
-                            if !output.is_empty() {
-                                output.push('\n');
-                            }
-                            output.push_str(&lines.join("\n"));
+                            lines.push(line);
                         }
-                        Err(_) => errors.push_str(&format!("tac: {}: invalid UTF-8\n", path)),
-                    },
-                    Err(e) => errors.push_str(&format!("tac: {}: {}\n", path, e)),
+                        lines.reverse();
+                        if !output.is_empty() {
+                            output.push('\n');
+                        }
+                        output.push_str(&lines.join("\n"));
+                    }
+                    Err(e) => errors.push_str(&format!("tac: {e}\n")),
                 }
             }
             // Trailing-newline policy (builtin-sweep P4.1).
@@ -106,30 +97,9 @@ impl Tool for Tac {
         }
 
         // Single file or stdin
-        let input = match paths.first() {
-            Some(path) => {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            return ExecResult::failure(
-                                1,
-                                format!("tac: {}: invalid UTF-8", path),
-                            )
-                        }
-                    },
-                    Err(e) => return ExecResult::failure(1, format!("tac: {}: {}", path, e)),
-                }
-            }
-            None => match ctx.read_stdin_to_text().await {
-                Ok(s) => s.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(2, format!("tac: {e}")),
-            },
+        let input = match ctx.read_operand_text(paths.first().map(String::as_str)).await {
+            Ok(text) => text,
+            Err(e) => return ExecResult::failure(1, format!("tac: {e}")),
         };
 
         // See the multi-file branch above for why this collects via a loop.
@@ -155,6 +125,7 @@ impl Tool for Tac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::tools::ExecContext;
     use crate::ast::Value;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};

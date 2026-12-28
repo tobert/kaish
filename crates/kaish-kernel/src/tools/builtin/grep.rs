@@ -854,14 +854,9 @@ impl Grep {
         // Fallback: whole-buffer path for stdin OR complex flags (-c/-q/-l/-o/-A/-B/-C/-U).
         let (bytes, filename) = match path_operand {
             Some(path) => {
-                let resolved = ctx.resolve_path(&path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
+                match ctx.read_file_bytes(&path).await {
                     Ok(data) => (data, Some(path)),
-                    Err(e) => return ExecResult::failure(2, format!("grep: {}: {}", path, e)),
+                    Err(e) => return ExecResult::failure(2, format!("grep: {e}")),
                 }
             }
             None => {

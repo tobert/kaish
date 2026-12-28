@@ -754,6 +754,12 @@ pub fn parse_scatter_options(args: &crate::tools::ToolArgs) -> Result<ScatterOpt
         // Values from variables often stringify (`--limit "$n"`) — coerce a
         // numeric string the same as an int.
         Some(Value::String(s)) => match s.trim().parse::<i64>() {
+            Ok(_) if crate::lexer::is_leading_zero_numeral(s.trim()) => {
+                return Err(format!(
+                    "scatter --limit: expected a positive integer without a leading zero, got {}",
+                    describe_value(&Value::String(s.clone()))
+                ))
+            }
             Ok(n) => opts.limit = clamp_scatter_limit(n),
             Err(_) => {
                 return Err(format!(

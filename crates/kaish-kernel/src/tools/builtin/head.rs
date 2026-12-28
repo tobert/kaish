@@ -200,30 +200,9 @@ impl Tool for Head {
         }
 
         // Get input: from single file or stdin
-        let input = match paths.first() {
-            Some(path) => {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(data) => match String::from_utf8(data) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            return ExecResult::failure(
-                                1,
-                                format!("head: {}: invalid UTF-8", path),
-                            )
-                        }
-                    },
-                    Err(e) => return ExecResult::failure(1, format!("head: {}: {}", path, e)),
-                }
-            }
-            None => match ctx.read_stdin_to_text().await {
-                Ok(s) => s.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(2, format!("head: {e}")),
-            },
+        let input = match ctx.read_operand_text(paths.first().map(String::as_str)).await {
+            Ok(text) => text,
+            Err(e) => return ExecResult::failure(1, format!("head: {e}")),
         };
 
         // Line mode: `-n N` = first N; `-n -N` = all but the last N.
@@ -279,45 +258,32 @@ impl Head {
         let mut printed_header = false;
 
         for path in paths.iter() {
-            let resolved = ctx.resolve_path(path);
-
-            match ctx
-                .backend
-                .read_with_purpose(
-                    std::path::Path::new(&resolved),
-                    None,
-                    crate::backend::ReadPurpose::Content,
-                )
-                .await
-            {
-                Ok(data) => match String::from_utf8(data) {
-                    Ok(content) => {
-                        if multi {
-                            if printed_header { output.push('\n'); }
-                            printed_header = true;
-                            output.push_str(&format!("==> {} <==\n", path));
-                        }
-                        let mut file_lines: Vec<&str> = Vec::new();
-                        for line in content.lines() {
-                            if ctx.checkpoint().await.is_err() {
-                                return kaish_tool_api::Interrupted.result("head");
-                            }
-                            file_lines.push(line);
-                        }
-                        let take_n = if all_but_last {
-                            file_lines.len().saturating_sub(count)
-                        } else {
-                            count
-                        };
-                        let head: Vec<&str> = file_lines.into_iter().take(take_n).collect();
-                        for line in head {
-                            output.push_str(line);
-                            output.push('\n');
-                        }
+            match ctx.read_file_text(path).await {
+                Ok(content) => {
+                    if multi {
+                        if printed_header { output.push('\n'); }
+                        printed_header = true;
+                        output.push_str(&format!("==> {} <==\n", path));
                     }
-                    Err(_) => errors.push_str(&format!("head: {}: invalid UTF-8\n", path)),
-                },
-                Err(e) => errors.push_str(&format!("head: {}: {}\n", path, e)),
+                    let mut file_lines: Vec<&str> = Vec::new();
+                    for line in content.lines() {
+                        if ctx.checkpoint().await.is_err() {
+                            return kaish_tool_api::Interrupted.result("head");
+                        }
+                        file_lines.push(line);
+                    }
+                    let take_n = if all_but_last {
+                        file_lines.len().saturating_sub(count)
+                    } else {
+                        count
+                    };
+                    let head: Vec<&str> = file_lines.into_iter().take(take_n).collect();
+                    for line in head {
+                        output.push_str(line);
+                        output.push('\n');
+                    }
+                }
+                Err(e) => errors.push_str(&format!("head: {e}\n")),
             }
         }
 
@@ -404,15 +370,16 @@ impl Head {
                 // `read_line` rejects non-UTF-8 with `InvalidData`. Line-mode
                 // head is text-only — error loudly rather than silently
                 // truncating at the bad byte (binary stdin is reachable via the
-                // lazy pipe). Other I/O errors end the stream as before.
+                // lazy pipe). Any other read error is reported too:
+                // the output so far is not the whole answer.
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                     return ExecResult::failure(
-                        2,
+                        1,
                         "head: input is not valid UTF-8 (binary data?) — \
                          use `head -c N` for bytes",
                     );
                 }
-                Err(_) => break,
+                Err(e) => return ExecResult::failure(1, format!("head: reading stdin: {e}")),
             }
         }
 

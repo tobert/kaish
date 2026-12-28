@@ -283,7 +283,7 @@ mod external {
             let runtime = kaish_kernel::scheduler::build_tool_args(&cmd.args, &ctx, Some(schema))
                 .await
                 .expect("runtime bind");
-            let validation = kaish_kernel::validator::build_tool_args_for_validation(&cmd.args, Some(schema));
+            let validation = kaish_kernel::validator::build_tool_args_for_validation(&cmd.args, Some(schema)).unwrap();
 
             for (which, bound) in [("runtime", &runtime), ("validation", &validation)] {
                 let tail: Vec<String> = bound
@@ -344,7 +344,7 @@ async fn binders_agree_on_combined_wrapper_and_verbatim_modes() {
         let runtime = kaish_kernel::scheduler::build_tool_args(&command.args, &context, Some(&schema))
             .await
             .unwrap();
-        let validation = kaish_kernel::validator::build_tool_args_for_validation(&command.args, Some(&schema));
+        let validation = kaish_kernel::validator::build_tool_args_for_validation(&command.args, Some(&schema)).unwrap();
         assert_eq!(runtime.words, validation.words);
         assert_eq!(runtime.positional, validation.positional);
         assert_eq!(runtime.flags, validation.flags);
@@ -370,7 +370,7 @@ async fn wrapper_option_values_consume_flag_and_assignment_words() {
         let runtime = kaish_kernel::scheduler::build_tool_args(&command.args, &context, Some(&schema))
             .await
             .unwrap();
-        let validation = kaish_kernel::validator::build_tool_args_for_validation(&command.args, Some(&schema));
+        let validation = kaish_kernel::validator::build_tool_args_for_validation(&command.args, Some(&schema)).unwrap();
         assert_eq!(runtime.named.get("label"), Some(&Value::String(word.into())), "{word}");
         assert_eq!(
             runtime.positional,

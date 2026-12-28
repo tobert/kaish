@@ -75,9 +75,7 @@ async fn diff_two_operands_passes_and_runs() {
     assert_eq!(result.code, 0, "identical files diff to exit 0: {result:?}");
 }
 
-/// The space-form value flag `-C 3` parks its value in `positional` at
-/// validation time; the check must discount it, not miscount it as a third
-/// operand.
+/// The value of a space-form flag (`-C 3`) is not counted as an operand.
 #[tokio::test]
 async fn diff_context_space_flag_does_not_inflate_count() {
     let tmp = tempfile::tempdir().unwrap();

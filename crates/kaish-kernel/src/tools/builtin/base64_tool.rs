@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser};
-use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -98,22 +97,9 @@ impl Tool for Base64Tool {
 
         // Read input as raw bytes — base64 is fundamentally a binary codec, so
         // never decode the input as UTF-8 (that would reject/mangle binary files).
-        let data: Vec<u8> = match paths.first() {
-            Some(path) => {
-                let resolved = ctx.resolve_path(path);
-                match ctx
-                    .backend
-                    .read_with_purpose(Path::new(&resolved), None, crate::backend::ReadPurpose::Content)
-                    .await
-                {
-                    Ok(d) => d,
-                    Err(e) => return ExecResult::failure(1, format!("base64: {}: {}", path, e)),
-                }
-            }
-            None => match ctx.read_stdin_to_bytes().await {
-                Ok(d) => d.unwrap_or_default(),
-                Err(e) => return ExecResult::failure(1, format!("base64: {e}")),
-            },
+        let data: Vec<u8> = match ctx.read_operand_bytes(paths.first().map(String::as_str)).await {
+            Ok(data) => data,
+            Err(e) => return ExecResult::failure(1, format!("base64: {e}")),
         };
 
         if decode {
@@ -189,6 +175,7 @@ async fn wrap_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::ast::Value;
     use crate::tools::ExecContext;
     use crate::vfs::{Filesystem, MemoryFs, VfsRouter};
