@@ -151,41 +151,51 @@ impl Tool for Sort {
         // it. Collecting via a checkpointed loop rather than `.lines().collect()`
         // means large input large enough to make the sort itself slow is
         // already caught here — before the uninterruptible sort ever starts.
+        let plans = plan_keys(numeric, version, reverse, &key_specs);
         let mut lines: Vec<&str> = Vec::new();
+        // One row of `plans.len()` keys per line.
+        let mut keys: Vec<SortKey> = Vec::new();
         for line in input.lines() {
             if ctx.checkpoint().await.is_err() {
                 return kaish_tool_api::Interrupted.result("sort");
             }
             lines.push(line);
+            keys.extend(plans.iter().map(|plan| plan.key(line, delimiter.as_deref())));
         }
 
-        // Sort with the appropriate comparator. When `-u` is active, skip the
-        // last-resort whole-line tiebreak so Rust's stable sort keeps the first
-        // line in input order for equal keys, matching GNU `sort -u`.
-        lines.sort_by(|a, b| {
-            compare_lines(
-                a,
-                b,
-                numeric,
-                version,
-                reverse,
-                &key_specs,
-                delimiter.as_deref(),
-                !unique,
-            )
+        let compare_keys = |a: usize, b: usize| -> Ordering {
+            let row = |index: usize| &keys[index * plans.len()..(index + 1) * plans.len()];
+            for ((plan, key_a), key_b) in plans.iter().zip(row(a)).zip(row(b)) {
+                let ordering = key_a.compare(key_b);
+                if ordering != Ordering::Equal {
+                    return if plan.reverse { ordering.reverse() } else { ordering };
+                }
+            }
+            Ordering::Equal
+        };
+
+        // With `-k`, lines whose keys tie fall back to a whole-line compare.
+        // `-u` skips that, so the stable sort keeps the first line in input
+        // order for equal keys, matching GNU `sort -u`.
+        let tiebreak_whole_line = !unique && !key_specs.is_empty();
+        let mut order: Vec<usize> = (0..lines.len()).collect();
+        order.sort_by(|&a, &b| {
+            compare_keys(a, b).then_with(|| {
+                if !tiebreak_whole_line {
+                    Ordering::Equal
+                } else if reverse {
+                    lines[b].cmp(lines[a])
+                } else {
+                    lines[a].cmp(lines[b])
+                }
+            })
         });
 
-        // Handle unique flag: GNU `sort -u` drops lines that compare EQUAL under
-        // the ACTIVE keys/comparator without the last-resort whole-line tiebreak.
+        // `-u` drops lines whose keys tie, keeping the first.
         if unique {
-            let delim = delimiter.as_deref();
-            lines.dedup_by(|b, a| {
-                // `dedup_by` visits (later=b, earlier=a) pairs; keep `a` (first
-                // seen) when the two compare equal.
-                compare_lines(a, b, numeric, version, reverse, &key_specs, delim, false)
-                    == Ordering::Equal
-            });
+            order.dedup_by(|later, earlier| compare_keys(*earlier, *later) == Ordering::Equal);
         }
+        let lines: Vec<&str> = order.into_iter().map(|index| lines[index]).collect();
 
         if lines.is_empty() {
             ExecResult::success("")
@@ -372,14 +382,11 @@ fn extract_key<'a>(line: &'a str, spec: &KeySpec, delimiter: Option<&str>) -> &'
         return "";
     }
 
-    let fields = split_fields(line, delimiter);
-    let start = spec.start_field.saturating_sub(1); // 0-indexed
-    if fields.is_empty() || start >= fields.len() {
+    let Some(start_field_slice) = field_at(line, spec.start_field, delimiter) else {
         return "";
-    }
+    };
 
     let line_start = line.as_ptr() as usize;
-    let start_field_slice = fields[start];
     let start_field_trimmed = if spec.start_ignore_blanks {
         start_field_slice.trim_start_matches([' ', '\t'])
     } else {
@@ -392,12 +399,9 @@ fn extract_key<'a>(line: &'a str, spec: &KeySpec, delimiter: Option<&str>) -> &'
 
     let byte_end = match spec.stop_field {
         None => line.len(),
-        Some(stop_f) => {
-            let stop = stop_f.saturating_sub(1);
-            if stop >= fields.len() {
-                line.len()
-            } else {
-                let stop_field_slice = fields[stop];
+        Some(stop_f) => match field_at(line, stop_f, delimiter) {
+            None => line.len(),
+            Some(stop_field_slice) => {
                 let stop_field_base = if spec.stop_ignore_blanks {
                     stop_field_slice.trim_start_matches([' ', '\t'])
                 } else {
@@ -411,7 +415,7 @@ fn extract_key<'a>(line: &'a str, spec: &KeySpec, delimiter: Option<&str>) -> &'
                     _ => (stop_field_slice.as_ptr() as usize - line_start) + stop_field_slice.len(),
                 }
             }
-        }
+        },
     };
 
     if byte_start >= byte_end || byte_end > line.len() {
@@ -420,22 +424,15 @@ fn extract_key<'a>(line: &'a str, spec: &KeySpec, delimiter: Option<&str>) -> &'
     &line[byte_start..byte_end]
 }
 
-/// Split `line` into fields using the given delimiter.
+/// Field `number` (1-based) of `line`, or `None` past the last field.
 ///
 /// With no delimiter, splits on runs of whitespace (GNU sort default).
-/// With a single-char delimiter, splits on every occurrence (even empty fields).
-fn split_fields<'a>(line: &'a str, delimiter: Option<&str>) -> Vec<&'a str> {
+/// With one, splits on every occurrence (even empty fields).
+fn field_at<'a>(line: &'a str, number: usize, delimiter: Option<&str>) -> Option<&'a str> {
+    let index = number.saturating_sub(1);
     match delimiter {
-        None => line.split_ascii_whitespace().collect(),
-        Some(d) if d.len() == 1 => {
-            // The match guard ensures d is a non-empty single-char string.
-            if let Some(ch) = d.chars().next() {
-                line.split(ch).collect()
-            } else {
-                vec![line]
-            }
-        }
-        Some(d) => line.split(d).collect(),
+        None => line.split_ascii_whitespace().nth(index),
+        Some(d) => line.split(d).nth(index),
     }
 }
 
@@ -450,74 +447,87 @@ fn cmp_ignore_ascii_case(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Compare two lines for sorting across zero or more `-k` key specs.
-#[allow(clippy::too_many_arguments)]
-fn compare_lines(
-    a: &str,
-    b: &str,
-    numeric: bool,
-    version: bool,
+/// How one key's text is compared.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    Text,
+    IgnoreCase,
+    Numeric,
+    Version,
+}
+
+/// One sort key with the global options resolved into it.
+struct KeyPlan<'s> {
+    /// `None` compares the whole line.
+    spec: Option<&'s KeySpec>,
+    kind: KeyKind,
     reverse: bool,
-    key_specs: &[KeySpec],
-    delimiter: Option<&str>,
-    tiebreak_whole_line: bool,
-) -> Ordering {
-    if key_specs.is_empty() {
-        let cmp = if version {
-            compare_version(a, b)
+}
+
+/// A line's value for one key, extracted once per line rather than once per
+/// comparison.
+enum SortKey<'a> {
+    Text(&'a str),
+    IgnoreCase(&'a str),
+    Numeric(f64),
+    Version(&'a str),
+}
+
+/// Resolve the global flags against each `-k`. A key with its own modifiers
+/// ignores the globals. No `-k` means one key, the whole line.
+fn plan_keys(numeric: bool, version: bool, reverse: bool, key_specs: &[KeySpec]) -> Vec<KeyPlan<'_>> {
+    let kind = |version: bool, numeric: bool, ignore_case: bool| {
+        if version {
+            KeyKind::Version
         } else if numeric {
-            let num_a = extract_leading_number(a);
-            let num_b = extract_leading_number(b);
-            num_a.partial_cmp(&num_b).unwrap_or(Ordering::Equal)
+            KeyKind::Numeric
+        } else if ignore_case {
+            KeyKind::IgnoreCase
         } else {
-            a.cmp(b)
-        };
-        return if reverse { cmp.reverse() } else { cmp };
+            KeyKind::Text
+        }
+    };
+    if key_specs.is_empty() {
+        return vec![KeyPlan { spec: None, kind: kind(version, numeric, false), reverse }];
     }
+    key_specs
+        .iter()
+        .map(|spec| {
+            if spec.has_local_modifiers {
+                KeyPlan {
+                    spec: Some(spec),
+                    kind: kind(spec.version, spec.numeric, spec.ignore_case),
+                    reverse: spec.reverse,
+                }
+            } else {
+                KeyPlan { spec: Some(spec), kind: kind(version, numeric, false), reverse }
+            }
+        })
+        .collect()
+}
 
-    for ks in key_specs {
-        let val_a = extract_key(a, ks, delimiter);
-        let val_b = extract_key(b, ks, delimiter);
-
-        let use_numeric = if ks.has_local_modifiers {
-            ks.numeric
-        } else {
-            numeric
-        };
-        let use_version = if ks.has_local_modifiers {
-            ks.version
-        } else {
-            version
-        };
-        let use_reverse = if ks.has_local_modifiers {
-            ks.reverse
-        } else {
-            reverse
-        };
-
-        let cmp = if use_version {
-            compare_version(val_a, val_b)
-        } else if use_numeric {
-            let num_a = extract_leading_number(val_a);
-            let num_b = extract_leading_number(val_b);
-            num_a.partial_cmp(&num_b).unwrap_or(Ordering::Equal)
-        } else if ks.ignore_case {
-            cmp_ignore_ascii_case(val_a, val_b)
-        } else {
-            val_a.cmp(val_b)
-        };
-
-        let cmp = if use_reverse { cmp.reverse() } else { cmp };
-        if cmp != Ordering::Equal {
-            return cmp;
+impl KeyPlan<'_> {
+    fn key<'a>(&self, line: &'a str, delimiter: Option<&str>) -> SortKey<'a> {
+        let text = self.spec.map_or(line, |spec| extract_key(line, spec, delimiter));
+        match self.kind {
+            KeyKind::Text => SortKey::Text(text),
+            KeyKind::IgnoreCase => SortKey::IgnoreCase(text),
+            KeyKind::Numeric => SortKey::Numeric(extract_leading_number(text)),
+            KeyKind::Version => SortKey::Version(text),
         }
     }
+}
 
-    if tiebreak_whole_line {
-        let tb = a.cmp(b);
-        if reverse { tb.reverse() } else { tb }
-    } else {
-        Ordering::Equal
+impl SortKey<'_> {
+    fn compare(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (SortKey::Text(a), SortKey::Text(b)) => a.cmp(b),
+            (SortKey::IgnoreCase(a), SortKey::IgnoreCase(b)) => cmp_ignore_ascii_case(a, b),
+            // A leading number is digits and at most one dot, so never NaN.
+            (SortKey::Numeric(a), SortKey::Numeric(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+            (SortKey::Version(a), SortKey::Version(b)) => compare_version(a, b),
+            _ => unreachable!("one key plan produces one kind of key"),
+        }
     }
 }
 
@@ -553,8 +563,9 @@ fn compare_version(a: &str, b: &str) -> Ordering {
             return a[i].cmp(&b[j]);
         }
     }
-    // The longer string sorts after when one is a prefix of the other.
-    a.len().cmp(&b.len())
+    // One side ran out: whichever has text left sorts after. Counting what is
+    // left, not whole lengths, keeps `01` before `1a`.
+    (a.len() - i).cmp(&(b.len() - j))
 }
 
 /// Compare two runs of ASCII digits by numeric value: ignore leading zeros,
@@ -579,40 +590,28 @@ fn extract_leading_number(s: &str) -> f64 {
         return 0.0;
     }
 
-    let mut end = 0;
-    let chars: Vec<char> = s.chars().collect();
+    let bytes = s.as_bytes();
+    let digits_from =
+        |start: usize| bytes[start..].iter().take_while(|b| b.is_ascii_digit()).count();
 
-    // Optional sign
-    if end < chars.len() && (chars[end] == '-' || chars[end] == '+') {
-        end += 1;
+    let sign = usize::from(matches!(bytes[0], b'-' | b'+'));
+    let whole = digits_from(sign);
+    let mut end = sign + whole;
+    let mut fraction = 0;
+    if bytes.get(end) == Some(&b'.') {
+        fraction = digits_from(end + 1);
+        end += 1 + fraction;
     }
 
-    // Digits before decimal
-    while end < chars.len() && chars[end].is_ascii_digit() {
-        end += 1;
-    }
-
-    // Optional decimal point + digits
-    if end < chars.len() && chars[end] == '.' {
-        end += 1;
-        while end < chars.len() && chars[end].is_ascii_digit() {
-            end += 1;
-        }
-    }
-
-    if end == 0 || (end == 1 && (chars[0] == '-' || chars[0] == '+' || chars[0] == '.')) {
+    // GNU `sort -n` reads a prefix with no digits (`-`, `-.`, `+.`) as 0.
+    if whole + fraction == 0 {
         return 0.0;
     }
-
-    // GNU `sort -n` reads a prefix with no digits (`-.`, `+.`) as 0.
-    if !chars[..end].iter().any(|c| c.is_ascii_digit()) {
-        return 0.0;
-    }
-    let num_str: String = chars[..end].iter().collect();
+    let prefix = &s[..end];
     // An optional sign, digits, and an optional `.digits` always parse as f64.
-    match num_str.parse() {
+    match prefix.parse() {
         Ok(number) => number,
-        Err(error) => unreachable!("numeric prefix {num_str:?} failed to parse: {error}"),
+        Err(error) => unreachable!("numeric prefix {prefix:?} failed to parse: {error}"),
     }
 }
 

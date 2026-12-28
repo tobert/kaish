@@ -25,6 +25,8 @@
 // Test-fixture code: unwrap/expect on known-good setup is the idiom here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kaish_kernel::interpreter::ExecResult;
@@ -187,11 +189,9 @@ async fn kernel_with_big_file() -> Kernel {
 // unacceptable — an open gap, not a claim.
 #[rstest]
 #[case::xxd("xxd /tmp/big.txt")]
-#[case::tr("tr a-z A-Z < /tmp/big.txt")]
 #[case::cut("cut -c 1-3 /tmp/big.txt")]
 #[case::sed("sed 's/1/9/' /tmp/big.txt")]
 #[case::awk("awk '{print $1}' /tmp/big.txt")]
-#[case::base64("base64 /tmp/big.txt")]
 #[case::jq_raw(r#"jq -R 'split("") | length' /tmp/big.txt"#)]
 #[tokio::test]
 async fn request_timeout_stops_a_busy_builtin(#[case] script: &str) {
@@ -202,6 +202,33 @@ async fn request_timeout_stops_a_busy_builtin(#[case] script: &str) {
         took < RELABEL_BOUND,
         "`{script}` took {took:?}; the timeout stops the work, it does not wait for it to finish"
     );
+}
+
+/// `tr`, `base64`, and `xxd -p` finish too fast for a timeout to prove
+/// anything, so count checkpoints instead: the interrupt fires on its 40th
+/// poll, which a 1 MiB input reaches only when the loop itself checkpoints.
+#[rstest]
+#[case::tr("tr 0-9 a-j < /tmp/in")]
+#[case::tr_delete("tr -d 1 < /tmp/in")]
+#[case::tr_squeeze("tr -s 0 < /tmp/in")]
+#[case::base64("base64 /tmp/in")]
+#[case::base64_unwrapped("base64 -w 0 /tmp/in")]
+#[case::base64_decode("base64 -d /tmp/in")]
+#[case::xxd_plain("xxd -p /tmp/in")]
+#[case::xxd_plain_reverse("xxd -p -r /tmp/in")]
+#[tokio::test]
+async fn a_fast_builtin_checkpoints_through_its_input(#[case] script: &str) {
+    let kernel = Kernel::new(KernelConfig::isolated()).expect("kernel").into_arc();
+    let setup = kernel.execute("head -c 1048576 /dev/zero | tr '\\0' 0 > /tmp/in").await.expect("execute");
+    assert_eq!(setup.code, 0, "setup must succeed: {}", setup.err);
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = polls.clone();
+    let options = ExecuteOptions::new()
+        .with_interrupt(Arc::new(move || seen.fetch_add(1, Ordering::Relaxed) >= 40));
+    let result = kernel.execute_with_options(script, options).await.expect("execute");
+    let polls = polls.load(Ordering::Relaxed);
+    assert_eq!(result.code, 130, "`{script}` polled {polls} times: {}", result.err);
 }
 
 // `cat` and `cmp` have no case here. `cat` checkpoints only its piped paths:

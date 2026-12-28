@@ -7,6 +7,7 @@ use std::path::Path;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
+use super::CHECKPOINT_BYTES;
 use crate::interpreter::{ExecResult, OutputData};
 use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
 
@@ -118,19 +119,14 @@ impl Tool for Base64Tool {
 
         if decode {
             // Strip whitespace before decoding (base64 input often has
-            // newlines). A manual loop (rather than `.filter().collect()`) so
-            // the checkpoint covers this whole pass; `STANDARD.decode` itself
-            // is one opaque call from a dependency with no yield point of its
-            // own, so this pass is also this builtin's only chance to stop a
-            // large decode before it starts.
+            // newlines). `STANDARD.decode` has no yield point, so this pass is
+            // the only place to stop a large decode.
             let mut cleaned: Vec<u8> = Vec::with_capacity(data.len());
-            for &b in &data {
+            for chunk in data.chunks(CHECKPOINT_BYTES) {
                 if ctx.checkpoint().await.is_err() {
                     return kaish_tool_api::Interrupted.result("base64");
                 }
-                if !b.is_ascii_whitespace() {
-                    cleaned.push(b);
-                }
+                cleaned.extend(chunk.iter().filter(|b| !b.is_ascii_whitespace()));
             }
             match STANDARD.decode(&cleaned) {
                 // Decoded bytes: text if valid UTF-8, otherwise a binary result.
@@ -141,16 +137,15 @@ impl Tool for Base64Tool {
                 Err(e) => ExecResult::failure(1, format!("base64: invalid input: {}", e)),
             }
         } else {
-            // `STANDARD.encode` is one opaque call from a dependency with no
-            // yield point of its own; walk the input first so a script
-            // timeout has somewhere to stop a large file before that starts.
-            for _ in &data {
+            // Whole 3-byte groups encode without padding, so the pieces join
+            // into the encoding of the whole input.
+            let mut encoded = String::with_capacity(data.len().div_ceil(3) * 4);
+            for chunk in data.chunks(CHECKPOINT_BYTES / 3 * 3) {
                 if ctx.checkpoint().await.is_err() {
                     return kaish_tool_api::Interrupted.result("base64");
                 }
+                STANDARD.encode_string(chunk, &mut encoded);
             }
-            // Encode: raw input bytes → base64 text.
-            let encoded = STANDARD.encode(&data);
             let mut output = if wrap_col > 0 {
                 match wrap_lines(&encoded, wrap_col, ctx).await {
                     Ok(s) => s,
@@ -169,19 +164,28 @@ impl Tool for Base64Tool {
     }
 }
 
-/// Wrap a string at the given column width.
+/// Wrap base64 text at the given column width.
 async fn wrap_lines(
     s: &str,
     width: usize,
     ctx: &mut ExecContext,
 ) -> Result<String, kaish_tool_api::Interrupted> {
     let mut result = String::with_capacity(s.len() + s.len() / width);
-    for (i, ch) in s.chars().enumerate() {
-        ctx.checkpoint().await?;
-        if i > 0 && i % width == 0 {
+    let rows_per_checkpoint = (CHECKPOINT_BYTES / width).max(1);
+    let mut rest = s;
+    let mut row = 0usize;
+    while !rest.is_empty() {
+        if row % rows_per_checkpoint == 0 {
+            ctx.checkpoint().await?;
+        }
+        if row > 0 {
             result.push('\n');
         }
-        result.push(ch);
+        // Base64 text is ASCII, so every byte offset is a character boundary.
+        let (line, tail) = rest.split_at(width.min(rest.len()));
+        result.push_str(line);
+        rest = tail;
+        row += 1;
     }
     Ok(result)
 }
