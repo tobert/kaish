@@ -47,7 +47,7 @@ struct SplitArgs {
     #[arg(short = 'r', long = "regex")]
     regex: Option<String>,
 
-    /// Maximum number of splits (0 = unlimited)
+    /// Maximum number of fields in the result (0 = unlimited)
     #[arg(long)]
     limit: Option<i64>,
 

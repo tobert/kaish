@@ -53,7 +53,7 @@ struct GrepArgs {
     #[arg(short = 'o', long = "only-matching", visible_alias = "only_matching")]
     only_matching: bool,
 
-    /// Quiet mode, only return exit code.
+    /// Print nothing. Exits 0 on a match, 1 on no match, and 2 on an error with no match.
     #[arg(short = 'q', long = "quiet")]
     quiet: bool,
 
@@ -111,11 +111,11 @@ struct GrepArgs {
     #[arg(short = 'C', long = "context")]
     context: Option<String>,
 
-    /// Include only files matching pattern (repeatable).
+    /// Search only files matching this glob. Applies to -r and -R only. Repeatable.
     #[arg(long = "include")]
     include: Vec<String>,
 
-    /// Exclude files matching pattern (repeatable).
+    /// Skip files matching this glob. Applies to -r and -R only. Repeatable.
     #[arg(long = "exclude")]
     exclude: Vec<String>,
 
@@ -123,7 +123,7 @@ struct GrepArgs {
     #[arg(long = "encoding")]
     encoding: Option<String>,
 
-    /// Binary handling: quit (default), text, without-match.
+    /// Binary handling: quit (default), none, text, without-match.
     #[arg(long = "binary")]
     binary: Option<String>,
 

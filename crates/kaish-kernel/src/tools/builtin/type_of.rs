@@ -91,7 +91,7 @@ impl Tool for TypeOf {
                 ),
                 (
                     "Dispatch on shape",
-                    "case $(typeof $x) in\n  list) ... ;;\n  record) ... ;;\nesac",
+                    "case $(typeof $x) in\n  list) echo list ;;\n  record) echo record ;;\nesac",
                 ),
             ],
         )

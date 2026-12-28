@@ -49,9 +49,9 @@ impl Tool for Xxd {
             "xxd",
             "Make a hex dump or reverse it",
             [
-                ("Hex dump", "xxd file.bin"),
-                ("Plain hex", "echo hello | xxd -p"),
-                ("Reverse hex", "echo 68656c6c6f | xxd -r -p"),
+                ("Dump a file as hex", "xxd file.bin"),
+                ("Print plain hex", "echo hello | xxd -p"),
+                ("Turn hex back into bytes", "echo 68656c6c6f | xxd -r -p"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

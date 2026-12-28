@@ -462,9 +462,10 @@ impl Tool for JqNative {
                 p.consumes = 2;
             }
         }
-        // Re-insert the required `filter` positional that clap can't model
-        // (jq's filter expression is its first positional arg).
-        schema = schema.param(
+        // The filter is slot 0, ahead of the file operands clap reflects;
+        // required positionals are matched by slot.
+        schema.params.insert(
+            0,
             ParamSchema::required("filter", "string", "jq filter expression").positional(),
         );
         schema

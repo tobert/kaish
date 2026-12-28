@@ -42,6 +42,7 @@ struct FromJsonArgs {
     global: GlobalFlags,
 
     /// JSON text to parse. Reads stdin when no text is given.
+    /// Malformed text exits 2 as an argument and 1 from stdin.
     // Hidden sink: the real, typed value is read off `args.positional`.
     #[arg(hide = true)]
     input: Vec<String>,

@@ -42,10 +42,10 @@ impl Tool for Tokens {
             "Count BPE tokens using tiktoken tokenization",
             [
                 ("Count tokens (default: cl100k)", "tokens \"Hello, Kaijutsu! 会術\""),
-                ("From stdin", "cat file.txt | tokens"),
-                ("Verbose (show token IDs)", "tokens -v \"Hello\""),
-                ("Different encoding", "tokens -e o200k \"Hello\""),
-                ("JSON output", "tokens --json \"Hello world\""),
+                ("Count tokens from stdin", "cat file.txt | tokens"),
+                ("Show token IDs", "tokens -v \"Hello\""),
+                ("Choose another encoding", "tokens -e o200k \"Hello\""),
+                ("Print JSON", "tokens --json \"Hello world\""),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

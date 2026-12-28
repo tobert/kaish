@@ -68,7 +68,7 @@ impl Tool for ToJsonl {
             [
                 ("Serialize a list", "tojsonl $xs"),
                 ("Round-trip through fromjsonl", "cat results.jsonl | fromjsonl | tojsonl"),
-                ("A record is one document — wrap it", "tojsonl [$record]"),
+                ("Wrap one record in a list", "docs=[$record]; tojsonl $docs"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

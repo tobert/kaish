@@ -13,7 +13,7 @@ use tempfile::tempdir;
 
 #[rstest]
 #[case::typed("ls", "List directory contents")]
-#[case::typed_with_operand_check("diff", "Compare files line by line")]
+#[case::typed_with_operand_check("diff", "Compare two files line by line")]
 #[case::verbatim("find", "Search for files")]
 #[case::raw_argv_signal("kill", "Send a signal")]
 #[case::raw_argv_expression("test", "Evaluate a conditional expression")]

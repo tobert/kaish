@@ -38,7 +38,7 @@ pub struct Uname;
 #[derive(Parser, Debug)]
 #[command(name = "uname", about = "Print system identification")]
 struct UnameArgs {
-    /// Print the system name (default).
+    /// Print the system name, always `kaish` (default).
     #[arg(id = "s", short = 's', long = "s")]
     _s: bool,
 
@@ -58,7 +58,7 @@ struct UnameArgs {
     #[arg(id = "m", short = 'm', long = "m")]
     _m: bool,
 
-    /// Print the operating system.
+    /// Print the operating system, always `kai`.
     #[arg(id = "o", short = 'o', long = "o")]
     _o: bool,
 
@@ -172,9 +172,10 @@ impl Tool for Uname {
             "uname",
             "Print system identification",
             [
-                ("System name", "uname"),
-                ("All info", "uname -a"),
-                ("Host OS identity", "uname --host"),
+                ("Print the system name", "uname"),
+                ("Print every field", "uname -a"),
+                #[cfg(feature = "host")]
+                ("Print the host OS identity", "uname --host"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

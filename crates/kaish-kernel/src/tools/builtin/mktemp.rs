@@ -33,7 +33,7 @@ struct MktempArgs {
     #[arg(short = 'd', long = "d")]
     directory: bool,
 
-    /// Use specified directory instead of /tmp (-p DIR)
+    /// Create in DIR (-p DIR). Defaults to $TMPDIR, then /tmp.
     #[arg(short = 'p', long = "p")]
     p: Option<String>,
 

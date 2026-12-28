@@ -25,13 +25,13 @@ pub struct Diff;
 
 /// clap-derived argv layer for diff.
 #[derive(Parser, Debug)]
-#[command(name = "diff", about = "Compare files line by line")]
+#[command(name = "diff", about = "Compare two files line by line. Exits 0 when they match, 1 when they differ, 2 on error")]
 struct DiffArgs {
     /// Output unified diff format (default)
     #[arg(id = "unified", short = 'u', long = "unified")]
     _unified: bool,
 
-    /// Quiet mode: only report if files differ
+    /// Report only whether the files differ (-q)
     #[arg(short = 'q', long = "quiet")]
     quiet: bool,
 
@@ -46,7 +46,7 @@ struct DiffArgs {
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// Two files to compare.
+    /// Two files to compare. Stdin is not read.
     files: Vec<String>,
 }
 
@@ -60,10 +60,10 @@ impl Tool for Diff {
         schema_from_clap(
             &DiffArgs::command(),
             "diff",
-            "Compare files line by line (unified diff by default)",
+            "Compare two files line by line and print a unified diff. Exits 0 when they match, 1 when they differ, 2 on error.",
             [
                 ("Compare two files (unified)", "diff file1.txt file2.txt"),
-                ("Quiet mode", "diff -q old.txt new.txt"),
+                ("Report only whether files differ", "diff -q old.txt new.txt"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

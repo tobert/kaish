@@ -18,7 +18,7 @@ pub struct Cmp;
 
 /// clap-derived argv layer for cmp.
 #[derive(Parser, Debug)]
-#[command(name = "cmp", about = "Compare two files byte by byte")]
+#[command(name = "cmp", about = "Compare two files byte by byte. Exits 0 when they match, 1 when they differ, 2 on error")]
 struct CmpArgs {
     /// Silent — no output, only the exit status (-s).
     #[arg(short = 's', long = "silent")]
@@ -41,10 +41,10 @@ impl Tool for Cmp {
         schema_from_clap(
             &CmpArgs::command(),
             "cmp",
-            "Compare two files byte by byte",
+            "Compare two files byte by byte. Exits 0 when they match, 1 when they differ, 2 on error.",
             [
                 ("Compare two files", "cmp a.bin b.bin"),
-                ("Silent (exit status only)", "cmp -s a.bin b.bin"),
+                ("Compare by exit code only", "cmp -s a.bin b.bin"),
                 ("Compare stdin to a file", "dd if=/dev/urandom bs=16 count=1 | cmp - saved.bin"),
             ],
         )

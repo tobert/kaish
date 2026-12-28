@@ -29,11 +29,11 @@ pub struct Scatter;
 #[derive(Parser, Debug)]
 #[command(name = "scatter", about = "Fan out input items for parallel processing")]
 struct ScatterArgs {
-    /// Variable name to bind each item to.
+    /// Variable name to bind each item to. Defaults to ITEM.
     #[arg(id = "as", long = "as")]
     _as: Option<String>,
 
-    /// Maximum parallelism (concurrent workers).
+    /// Maximum number of concurrent workers. Defaults to 8.
     #[arg(id = "limit", long = "limit")]
     _limit: Option<String>,
 

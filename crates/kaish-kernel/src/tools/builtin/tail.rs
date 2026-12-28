@@ -15,7 +15,8 @@ pub struct Tail;
 #[derive(Parser, Debug)]
 #[command(name = "tail", about = "Output the last part of files")]
 struct TailArgs {
-    /// Number of lines to output (-n)
+    /// Number of lines to output (-n). Defaults to 10.
+    /// `-n +3` prints from line 3 to the end. `-3` is short for `-n 3`.
     #[arg(short = 'n', long = "lines")]
     lines: Option<i64>,
 

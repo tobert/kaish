@@ -15,7 +15,8 @@ pub struct Cut;
 #[derive(Parser, Debug)]
 #[command(name = "cut", about = "Remove sections from each line")]
 struct CutArgs {
-    /// Field delimiter (-d)
+    /// Field delimiter (-d). Defaults to TAB.
+    /// A line without the delimiter prints whole unless -s is set.
     #[arg(short = 'd', long = "delimiter")]
     delimiter: Option<String>,
 

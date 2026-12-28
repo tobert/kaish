@@ -18,6 +18,9 @@ breaking entries are marked **BREAKING**.
 
 - **`kaish-clear` no longer panics inside a loop or under a per-call variable overlay.** It replaced the scope with a one-frame scope, and the frame's owner then popped the root.
 - **Newlines after `&&`, `||`, and `|` continue the command.** Blank lines and comments can precede the next operand. A missing operand raises a parse error, and the interactive shell waits for continued input.
+- **Every published builtin example is valid kaish.** Examples for `sed`, `fromjsonl`, `tojsonl`, `typeof`, and `gather` did not parse or were refused. A test now validates each example in the tool schemas.
+- **The validator no longer warns about valid `jq`, `set -e`, and `sort -V` commands.** `jq '.x'` was reported as missing its filter. `sort -V` and the `set` options also appear in help and tool schemas now.
+- **Builtin help states defaults, scope, and exit codes that were missing.** Examples: `cut` splits on TAB, `grep --include` applies to `-r` and `-R` only, and `diff` exits 1 when files differ. Flags no longer list one alias twice.
 
 ## [0.20.0] - 2026-12-01
 
