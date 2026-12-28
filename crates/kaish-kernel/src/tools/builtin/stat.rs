@@ -42,7 +42,7 @@ impl Tool for Stat {
             "Display file status",
             [
                 ("Show file info", "stat README.md"),
-                ("Just the size", "stat --format '%s' file.txt"),
+                ("Print only the size", "stat --format '%s' file.txt"),
                 ("Follow a symlink to its target", "stat -L link.txt"),
             ],
         )

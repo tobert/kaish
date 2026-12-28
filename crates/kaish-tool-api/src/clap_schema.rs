@@ -114,8 +114,12 @@ pub fn params_from_clap(cmd: &Command) -> Vec<ParamSchema> {
 }
 
 fn is_skipped(arg: &Arg) -> bool {
-    let id = arg.get_id().as_str();
-    if matches!(id, "help" | "version" | "json") {
+    // By action, not id: a tool may name its own field `version` or `help`.
+    if matches!(
+        arg.get_action(),
+        ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
+    ) || arg.get_id() == "json"
+    {
         return true;
     }
     // Keep hidden positionals (real user surface, just marked hidden to keep
@@ -158,19 +162,23 @@ fn arg_to_param(arg: &Arg) -> ParamSchema {
 
     let required = arg.is_required_set();
 
+    // The field id often equals the short flag or a visible alias.
     let mut aliases: Vec<String> = Vec::new();
+    let mut add_alias = |alias: String| {
+        if alias != name && !aliases.contains(&alias) {
+            aliases.push(alias);
+        }
+    };
     if let Some(short) = arg.get_short() {
-        aliases.push(short.to_string());
+        add_alias(short.to_string());
     }
     // Keep the snake-case field id reachable as an alias when it differs from
     // the canonical long, so a consumer (or script) that addresses the arg by
     // its Rust field name still matches. The long is now the canonical `name`.
-    if id != name {
-        aliases.push(id.to_string());
-    }
+    add_alias(id.to_string());
     if let Some(visible) = arg.get_visible_aliases() {
         for alias in visible {
-            aliases.push(alias.to_string());
+            add_alias(alias.to_string());
         }
     }
 

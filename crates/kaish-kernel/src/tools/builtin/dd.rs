@@ -48,7 +48,9 @@ impl Tool for Dd {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             "dd",
-            "Copy bytes between files/devices: if=, of=, bs=, count=, skip=",
+            "Copy bytes between files or devices. if= is required, and stdin is not read. \
+             Without of=, bytes go to stdout. bs= defaults to 512. count= and skip= count blocks. \
+             Sizes take k, m, or g, in powers of 1024. One copy is at most 256 MiB.",
         )
         .example("Random bytes to a file", "dd if=/dev/urandom of=key.bin bs=16 count=1")
         .example("Discard a measured stream", "dd if=/dev/zero of=/dev/null bs=1k count=10")

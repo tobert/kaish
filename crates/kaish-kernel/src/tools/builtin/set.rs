@@ -5,7 +5,7 @@ use clap::{CommandFactory, Parser};
 
 use crate::ast::Value;
 use crate::interpreter::{ExecResult, OutputData, OutputNode};
-use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, Tool, ToolArgs, ToolSchema};
+use crate::tools::{exec_context, schema_from_clap, ExecContext, ToolCtx, GlobalFlags, ParamSchema, Tool, ToolArgs, ToolSchema};
 
 /// Set tool: configure shell options.
 ///
@@ -103,6 +103,16 @@ impl Tool for Set {
                 ("Disable glob expansion", "set +o glob"),
             ],
         )
+            // Declared as bool so the binder leaves NAME in the operands,
+            // where `execute` reads it.
+            .param(
+                ParamSchema::new("e", "bool")
+                    .with_description("Stop at the first command that fails. `set +e` turns it off."),
+            )
+            .param(ParamSchema::new("o", "bool").with_description(
+                "Turn on the option named next, such as `set -o trash`. \
+                 `set +o NAME` turns it off. `set -o` alone lists every option.",
+            ))
             .with_effect(crate::tools::ToolEffect::Session)
     }
 

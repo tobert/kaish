@@ -16,7 +16,8 @@ pub struct Head;
 #[derive(Parser, Debug)]
 #[command(name = "head", about = "Output the first part of files")]
 struct HeadArgs {
-    /// Number of lines to output (-n)
+    /// Number of lines to output (-n). Defaults to 10.
+    /// `-n -3` prints all but the last 3. `-3` is short for `-n 3`.
     #[arg(short = 'n', long = "lines")]
     lines: Option<i64>,
 

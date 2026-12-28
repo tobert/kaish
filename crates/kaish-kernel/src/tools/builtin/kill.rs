@@ -77,8 +77,9 @@ struct KillArgs {
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// One or more targets: job specifiers (`%1`) or PIDs. Every target is
-    /// signalled; the exit code is 1 if any of them failed.
+    /// One or more targets: job specifiers (`%1`) or PIDs. Later targets are
+    /// still signalled when one fails. Exits 1 when a signal could not be
+    /// sent, and 2 for an invalid target or signal name.
     targets: Vec<String>,
 }
 

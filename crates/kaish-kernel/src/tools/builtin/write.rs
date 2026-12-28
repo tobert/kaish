@@ -15,7 +15,7 @@ pub struct Write;
 
 /// clap-derived argv layer for write.
 #[derive(Parser, Debug)]
-#[command(name = "write", about = "Write content to a file")]
+#[command(name = "write", about = "Replace a file with new content")]
 struct WriteArgs {
     /// File path to write to (positional or --path).
     #[arg(long)]
@@ -43,7 +43,7 @@ impl Tool for Write {
         schema_from_clap(
             &WriteArgs::command(),
             "write",
-            "Write content to a file",
+            "Replace a file with new content. Prints `Wrote N bytes to PATH`.",
             [
                 ("Write to a file", "write output.txt \"hello world\""),
                 ("Pipe into write", "echo content | write file.txt"),

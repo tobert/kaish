@@ -22,7 +22,8 @@ struct ChecksumArgs {
     #[arg(short = 'a', long = "algo")]
     algo: Option<String>,
 
-    /// Verify checksums from file (-c)
+    /// Verify the hashes listed in a file (-c), using the selected algorithm.
+    /// Exits 1 when any hash does not match.
     #[arg(short = 'c', long = "check")]
     check: Option<String>,
 

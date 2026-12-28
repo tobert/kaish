@@ -61,9 +61,9 @@ impl Tool for Gather {
             "Collect results from parallel scatter processing",
             [
                 ("Collect scatter results (JSONL rows)", "seq 1 10 | scatter | work \"$ITEM\" | gather"),
-                ("Successes' outputs only", "... | gather | jq -r 'select(.ok) | .out'"),
-                ("Raw outputs, loud on any failure", "... | gather --lines"),
-                ("One JSON array of records", "... | gather --json"),
+                ("Successes' outputs only", "… | gather | jq -r 'select(.ok) | .out'"),
+                ("Raw outputs, loud on any failure", "… | gather --lines"),
+                ("One JSON array of records", "… | gather --json"),
             ],
         )
         // scatter/gather own their output: the runner renders JSONL/array/lines

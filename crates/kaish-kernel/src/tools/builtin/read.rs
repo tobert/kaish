@@ -21,20 +21,20 @@ pub struct Read;
 
 /// clap-derived argv layer for read.
 #[derive(Parser, Debug)]
-#[command(name = "read", about = "Read a line from standard input into variables")]
+#[command(name = "read", about = "Read a line from standard input into variables. Exits 1 at end of input")]
 struct ReadArgs {
     /// Raw mode — do not process backslash escapes.
     #[arg(id = "raw", short = 'r', long = "raw")]
     _raw: bool,
 
-    /// Prompt to display before reading.
+    /// Prompt to write to stderr before reading.
     #[arg(id = "prompt", short = 'p', long = "prompt")]
     _prompt: Option<String>,
 
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// Variable names to receive the words read from stdin.
+    /// Variable names. Each takes one word, and the last takes the rest of the line.
     names: Vec<String>,
 }
 
@@ -48,10 +48,11 @@ impl Tool for Read {
         schema_from_clap(
             &ReadArgs::command(),
             "read",
-            "Read a line from standard input into variables",
+            "Read a line from standard input into variables. Exits 1 at end of input.",
             [
-                ("Read into variable", "read NAME"),
-                ("Read with prompt", "read -p 'Enter value: ' VAR"),
+                ("Read into a variable", "read NAME"),
+                ("Read every line of a file", "while read -r LINE; do echo \"$LINE\"; done < notes.txt"),
+                ("Read with a prompt", "read -p 'Enter value: ' VAR"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::Session)

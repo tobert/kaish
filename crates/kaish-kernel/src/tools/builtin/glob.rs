@@ -96,7 +96,7 @@ impl Tool for Glob {
                 ("Multiple extensions", "glob **/*.{rs,go,py}"),
                 ("With depth limit", "glob **/*.rs -d 3"),
                 ("Include hidden files", "glob **/*.rs -a"),
-                ("Null-separated for xargs", "glob **/*.rs -0"),
+                ("Separate names with NUL bytes", "glob **/*.rs --null"),
                 ("Exclude test files", "glob **/*.rs --exclude='*_test.rs'"),
             ],
         )

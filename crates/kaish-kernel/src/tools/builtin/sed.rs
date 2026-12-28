@@ -92,7 +92,7 @@ impl Tool for Sed {
                 ("Transliterate characters", "sed 'y/abc/xyz/' file.txt"),
                 ("Delete a line range", "sed '2,5d' file.txt"),
                 ("Use a different delimiter", "sed 's|/usr|/opt|g' file.txt"),
-                ("Swap two capture groups", "sed 's/(\\w+) (\\w+)/\\2 \\1/' file.txt"),
+                ("Swap two capture groups", "sed -E 's/(\\w+) (\\w+)/\\2 \\1/' file.txt"),
                 ("Match either alternative", r"sed 's/cat\|dog/pet/g' file.txt"),
             ],
         )

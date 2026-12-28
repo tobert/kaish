@@ -297,11 +297,11 @@ impl Tool for Date {
             "date",
             "Display the date and time",
             [
-                ("Current date and time", "date"),
-                ("UTC", "date -u"),
-                ("Epoch seconds", "date +%s"),
-                ("ISO 8601 date", "date -I"),
-                ("Relative", "date -d \"2 days ago\""),
+                ("Print the current date and time", "date"),
+                ("Print the time in UTC", "date -u"),
+                ("Print epoch seconds", "date +%s"),
+                ("Print an ISO 8601 date", "date -I"),
+                ("Print a relative date", "date -d \"2 days ago\""),
                 ("Decode an epoch", "date -d \"@1700000000\""),
             ],
         )

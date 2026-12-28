@@ -164,7 +164,7 @@ pub struct Awk;
 #[derive(Parser, Debug)]
 #[command(name = "awk", about = "Pattern scanning and text processing language")]
 struct AwkArgs {
-    /// Field separator regex (-F).
+    /// Field separator (-F). One character is literal. A longer value is a regex.
     #[arg(short = 'F', long = "field-separator", visible_alias = "field_separator")]
     field_separator: Option<String>,
 

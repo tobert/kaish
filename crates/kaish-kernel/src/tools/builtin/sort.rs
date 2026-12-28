@@ -26,7 +26,7 @@ struct SortArgs {
 
     /// Sort by version (natural numeric runs), e.g. v1.2 < v1.10 (-V)
     #[arg(short = 'V', long = "version-sort")]
-    version: bool,
+    version_sort: bool,
 
     /// Reverse the sort order (-r)
     #[arg(short = 'r', long = "reverse")]
@@ -36,11 +36,13 @@ struct SortArgs {
     #[arg(short = 'u', long = "unique")]
     unique: bool,
 
-    /// Sort by a field key such as `2,2n`, 1-indexed and repeatable. Key modifiers: b, f, n, r, V.
+    /// Sort by a field key such as `2,2n`, 1-indexed and repeatable.
+    /// `2` alone runs from field 2 to the end of the line.
+    /// Key modifiers: b, f, n, r, V.
     #[arg(short = 'k', long = "key")]
     key: Vec<String>,
 
-    /// Field delimiter (-t)
+    /// Field delimiter (-t). Defaults to runs of whitespace.
     #[arg(short = 't', long = "delimiter")]
     delimiter: Option<String>,
 
@@ -67,10 +69,10 @@ impl Tool for Sort {
                 ("Numeric sort", "sort -n numbers.txt"),
                 ("Version sort (v1.2 < v1.10)", "sort -V tags.txt"),
                 ("Reverse sort", "sort -r file.txt"),
-                ("Sort by second field", "sort -k 2 data.txt"),
+                ("Sort by the second field", "sort -k 2,2 data.txt"),
                 // Comma is significant only inside a `[...]`/`{...}` literal
                 // or pattern; a `from,to` key range needs no quoting.
-                ("Sort by a key range", "sort -k 2,2 data.txt"),
+                ("Sort by field 2 through the end of the line", "sort -k 2 data.txt"),
                 ("Unique lines only", "sort -u file.txt"),
             ],
         )
@@ -127,7 +129,7 @@ impl Tool for Sort {
         };
 
         let numeric = parsed.numeric;
-        let version = parsed.version;
+        let version = parsed.version_sort;
         let reverse = parsed.reverse;
         let unique = parsed.unique;
 

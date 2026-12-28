@@ -21,7 +21,7 @@ pub struct Which;
 
 /// clap-derived argv layer for which.
 #[derive(Parser, Debug)]
-#[command(name = "which", about = "Locate a command in PATH")]
+#[command(name = "which", about = "Locate an external program on PATH")]
 struct WhichArgs {
     /// Print all matches, not just the first (-a)
     #[arg(short = 'a', long = "a")]
@@ -30,7 +30,7 @@ struct WhichArgs {
     #[command(flatten)]
     global: GlobalFlags,
 
-    /// Commands to locate on PATH.
+    /// Program names to find on PATH. Exits 1 when none is found.
     commands: Vec<String>,
 }
 
@@ -44,7 +44,7 @@ impl Tool for Which {
         schema_from_clap(
             &WhichArgs::command(),
             "which",
-            "Locate a command in PATH",
+            "Locate an external program on PATH. Use `type` to look up builtins.",
             [
                 ("Find a command", "which cargo"),
                 ("Show all matches", "which -a python"),

@@ -199,11 +199,11 @@ impl Tool for Tree {
             "tree",
             "Display directory structure",
             [
-                ("Compact notation (default)", "tree src/"),
-                ("Traditional tree", "tree --traditional src/"),
-                ("Flat indent", "tree --flat src/"),
-                ("JSON output", "tree --json src/"),
-                ("Limited depth", "tree -L 2 src/"),
+                ("Print compact notation (default)", "tree src/"),
+                ("Print a traditional tree", "tree --traditional src/"),
+                ("Print a flat indented list", "tree --flat src/"),
+                ("Print JSON", "tree --json src/"),
+                ("Limit the depth", "tree -L 2 src/"),
             ],
         )
             .with_effect(crate::tools::ToolEffect::ReadOnly)

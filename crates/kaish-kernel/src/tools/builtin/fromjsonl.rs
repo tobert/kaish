@@ -50,6 +50,7 @@ struct FromJsonlArgs {
     global: GlobalFlags,
 
     /// JSONL text to parse. Reads stdin when no text is given.
+    /// Malformed text exits 2 as an argument and 1 from stdin.
     // Hidden sink: the real, typed value is read off `args.positional`.
     #[arg(hide = true)]
     input: Vec<String>,
@@ -67,9 +68,9 @@ impl Tool for FromJsonl {
             "fromjsonl",
             "Parse JSONL text (one JSON document per line) into a typed list (in .data)",
             [
-                ("Fan a JSONL stream out to workers", "curl -s api/events.ndjson | fromjsonl | scatter"),
+                ("Fan a JSONL stream out to workers", "cat events.jsonl | fromjsonl | scatter | echo \"${ITEM[id]}\" | gather"),
                 ("Re-read kaish's own gather output", "cat results.jsonl | fromjsonl | jq '.[] | select(.ok | not)'"),
-                ("Parse a literal string", "fromjsonl $'{\"a\":1}\\n{\"a\":2}'"),
+                ("Parse a literal string", "fromjsonl '{\"a\":1}\n{\"a\":2}'"),
             ],
         )
         .with_typed_substitution()
